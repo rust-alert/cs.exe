@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Cargo metadata
+        run: cargo metadata --frozen --format-version 1
+      - name: Check
+        run: cargo check --workspace --locked
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build
+        run: cargo build --workspace --locked
+      - name: Check launch script
+        run: node --check scripts/launch.mjs
+      - name: Check product wrapper
+        run: node --check scripts/counterstrike.mjs

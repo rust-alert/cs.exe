@@ -1,0 +1,20 @@
+[package]
+name = "cs-game"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme.workspace = true
+publish.workspace = true
+description = "CounterStrike product CLI and host boundary"
+
+[[bin]]
+name = "counterstrike"
+path = "src/main.rs"
+
+[dependencies]
+cs-types = { workspace = true }
+cs-assets = { workspace = true }
+cs-scene = { workspace = true }
+cs-runtime = { workspace = true }
+sparkle-runtime = { workspace = true }

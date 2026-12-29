@@ -1,0 +1,15 @@
+[package]
+name = "cs-runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme = "readme.md"
+publish.workspace = true
+description = "CounterStrike product authority state driven by Sparkle fixed-step Runtime"
+
+[dependencies]
+cs-types = { workspace = true }
+sparkle-types = { workspace = true }
+sparkle-ecs = { workspace = true }
+sparkle-runtime = { workspace = true }

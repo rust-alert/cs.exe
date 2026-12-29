@@ -1,0 +1,13 @@
+[package]
+name = "cs-scene"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme = "readme.md"
+publish.workspace = true
+description = "CounterStrike product scene assembly: stable asset definitions, scene uses and coverage reports"
+
+[dependencies]
+cs-types = { workspace = true }
+cs-assets = { workspace = true }

@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "projects/engine/cs-types",
+    "projects/engine/cs-assets",
+    "projects/engine/cs-scene",
+    "projects/engine/cs-runtime",
+    "projects/bindings/cs-game",
+]
+default-members = [
+    "projects/bindings/cs-game",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["CounterStrike contributors"]
+license = "Apache-2.0"
+readme = "readme.md"
+publish = false
+
+[workspace.dependencies]
+cs-types = { path = "projects/engine/cs-types" }
+cs-assets = { path = "projects/engine/cs-assets" }
+cs-scene = { path = "projects/engine/cs-scene" }
+cs-runtime = { path = "projects/engine/cs-runtime" }
+
+# One pinned Sparkle revision for every CounterStrike crate.
+sparkle-types = { git = "https://github.com/oovm/boost.rs.git", rev = "e47a966bc974b3c4bf432149b89cf0ed7d2467e9", package = "sparkle-types" }
+sparkle-ecs = { git = "https://github.com/oovm/boost.rs.git", rev = "e47a966bc974b3c4bf432149b89cf0ed7d2467e9", package = "sparkle-ecs" }
+sparkle-runtime = { git = "https://github.com/oovm/boost.rs.git", rev = "e47a966bc974b3c4bf432149b89cf0ed7d2467e9", package = "sparkle-runtime" }
+sparkle-harness = { git = "https://github.com/oovm/boost.rs.git", rev = "e47a966bc974b3c4bf432149b89cf0ed7d2467e9", package = "sparkle-harness" }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = true

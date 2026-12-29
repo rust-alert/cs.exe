@@ -1,0 +1,222 @@
+//! CounterStrike 产品层公共类型。
+//!
+//! 这里只放产品内部稳定的数据与错误类型，不依赖窗口、GPU、Sparkle 运行时或任何渲染后端。
+
+use std::{fmt, path::PathBuf};
+
+/// CounterStrike 产品错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetError {
+    /// 文件系统错误，尽量保留发生错误的路径。
+    Io {
+        path: Option<PathBuf>,
+        message: String,
+    },
+    /// 输入格式损坏或不受支持。
+    Format(String),
+    /// 安装目录不符合 Half-Life / Counter-Strike 布局。
+    Install(String),
+    /// 严格模式发现不完整或空场景。
+    Strict(String),
+}
+
+impl AssetError {
+    pub fn format(message: impl Into<String>) -> Self {
+        Self::Format(message.into())
+    }
+
+    pub fn install(message: impl Into<String>) -> Self {
+        Self::Install(message.into())
+    }
+
+    pub fn strict(message: impl Into<String>) -> Self {
+        Self::Strict(message.into())
+    }
+
+    pub fn io(path: impl Into<PathBuf>, error: &std::io::Error) -> Self {
+        Self::Io { path: Some(path.into()), message: error.to_string() }
+    }
+}
+
+impl fmt::Display for AssetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path: Some(path), message } => write!(f, "IO {}: {message}", path.display()),
+            Self::Io { path: None, message } => write!(f, "IO: {message}"),
+            Self::Format(message) => f.write_str(message),
+            Self::Install(message) => f.write_str(message),
+            Self::Strict(message) => write!(f, "strict validation: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for AssetError {}
+
+/// 产品统一三维向量。GoldSrc 解析后使用米制右手坐标系。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Vec3 {
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
+
+    pub const fn new(x: f32, y: f32, z: f32) -> Self {
+        Self { x, y, z }
+    }
+
+    pub fn from_array(v: [f32; 3]) -> Self {
+        Self::new(v[0], v[1], v[2])
+    }
+
+    pub fn to_array(self) -> [f32; 3] {
+        [self.x, self.y, self.z]
+    }
+
+    pub fn add(self, rhs: Self) -> Self {
+        Self::new(self.x + rhs.x, self.y + rhs.y, self.z + rhs.z)
+    }
+
+    pub fn sub(self, rhs: Self) -> Self {
+        Self::new(self.x - rhs.x, self.y - rhs.y, self.z - rhs.z)
+    }
+
+    pub fn scale(self, k: f32) -> Self {
+        Self::new(self.x * k, self.y * k, self.z * k)
+    }
+
+    pub fn dot(self, rhs: Self) -> f32 {
+        self.x * rhs.x + self.y * rhs.y + self.z * rhs.z
+    }
+
+    pub fn cross(self, rhs: Self) -> Self {
+        Self::new(
+            self.y * rhs.z - self.z * rhs.y,
+            self.z * rhs.x - self.x * rhs.z,
+            self.x * rhs.y - self.y * rhs.x,
+        )
+    }
+
+    pub fn length(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
+    pub fn normalized(self) -> Self {
+        let len = self.length();
+        if len > 1e-6 { self.scale(1.0 / len) } else { Self::ZERO }
+    }
+}
+
+/// 轴对齐包围盒。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aabb {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Aabb {
+    pub const fn from_min_max(min: Vec3, max: Vec3) -> Self {
+        Self { min, max }
+    }
+
+    pub fn union(self, rhs: Self) -> Self {
+        Self {
+            min: Vec3::new(self.min.x.min(rhs.min.x), self.min.y.min(rhs.min.y), self.min.z.min(rhs.min.z)),
+            max: Vec3::new(self.max.x.max(rhs.max.x), self.max.y.max(rhs.max.y), self.max.z.max(rhs.max.z)),
+        }
+    }
+
+    pub fn extend_point(self, p: Vec3) -> Self {
+        self.union(Self::from_min_max(p, p))
+    }
+
+    pub fn extents(self) -> Vec3 {
+        self.max.sub(self.min)
+    }
+
+    pub fn center(self) -> Vec3 {
+        self.min.add(self.max).scale(0.5)
+    }
+
+    pub fn is_valid(self) -> bool {
+        self.min.x <= self.max.x && self.min.y <= self.max.y && self.min.z <= self.max.z
+    }
+}
+
+/// 贴图用途。普通贴图永远不因为索引值被擅自透明化。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureKind {
+    Opaque,
+    Masked,
+}
+
+impl TextureKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Opaque => "opaque",
+            Self::Masked => "masked",
+        }
+    }
+}
+
+/// 与渲染后端无关的网格顶点。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    /// 原始平铺 UV，不在这里取模。
+    pub uv: [f32; 2],
+    /// 光照图局部 UV，范围通常为 [0,1]。
+    pub lightmap_uv: [f32; 2],
+    /// 从 BSP Lightmap 采样得到的线性 RGB；无 Lightmap 时为全亮。
+    pub color: [f32; 3],
+}
+
+/// 单个面的分类诊断。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetIssue {
+    pub face_index: Option<usize>,
+    pub code: String,
+    pub message: String,
+}
+
+/// 资产覆盖报告。每个 `source_faces` 中的面必须有且只有一个最终分类。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AssetReport {
+    pub source_faces: usize,
+    pub accepted_faces: usize,
+    pub excluded_faces: usize,
+    pub missing_resources: usize,
+    pub unsupported_features: usize,
+    pub invalid_references: usize,
+    pub renderable_meshes: usize,
+    pub fullbright_faces: usize,
+    pub issues: Vec<AssetIssue>,
+}
+
+impl AssetReport {
+    pub fn unclassified_faces(&self) -> usize {
+        self.source_faces.saturating_sub(
+            self.accepted_faces
+                + self.excluded_faces
+                + self.missing_resources
+                + self.unsupported_features
+                + self.invalid_references,
+        )
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.unclassified_faces() == 0
+    }
+
+    pub fn is_strictly_valid(&self) -> bool {
+        self.is_complete()
+            && self.source_faces > 0
+            && self.renderable_meshes > 0
+            && self.missing_resources == 0
+            && self.unsupported_features == 0
+            && self.invalid_references == 0
+    }
+}

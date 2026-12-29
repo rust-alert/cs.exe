@@ -1,0 +1,12 @@
+[package]
+name = "cs-assets"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme = "readme.md"
+publish.workspace = true
+description = "GoldSrc install discovery, BSP v30 and WAD2/WAD3 read-only asset loading"
+
+[dependencies]
+cs-types = { workspace = true }

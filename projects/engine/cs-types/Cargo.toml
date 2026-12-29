@@ -1,0 +1,11 @@
+[package]
+name = "cs-types"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme.workspace = true
+publish.workspace = true
+description = "CounterStrike product types: neutral geometry data, install identity and asset reports"
+
+[dependencies]

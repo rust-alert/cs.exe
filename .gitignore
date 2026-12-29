@@ -1,0 +1,6 @@
+/target/
+node_modules/
+acceptance/out/
+acceptance/tmp/
+*.log
+.DS_Store
