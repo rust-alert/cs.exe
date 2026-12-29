@@ -144,6 +144,7 @@ fn rect_geometry(
             [xmin, ymin, z],
         ],
         uvs: vec![[0.0, 0.0], [u_max, 0.0], [u_max, 1.0], [0.0, 1.0]],
+        colors: Vec::new(),
         indices: vec![0, 1, 2, 0, 2, 3],
     }
 }

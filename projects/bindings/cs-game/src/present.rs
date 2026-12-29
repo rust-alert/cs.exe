@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use cs_scene::{Scene, SceneObject, Transform};
-use cs_types::{TextureKind, Vec3};
+use cs_scene::{Scene, Transform};
+use cs_types::{MeshVertex, TextureKind, Vec3};
 use sparkle_harness::{
     Dx12Scene3dRenderer, Scene3d, Scene3dGeometry, Scene3dInstance, Scene3dMaterial,
     Scene3dRenderer, Scene3dTexture, Scene3dView,
@@ -17,7 +17,7 @@ pub const DEFAULT_CAPTURE_HEIGHT: u32 = 720;
 
 /// 将产品场景适配为标准三维 Harness 场景。
 ///
-/// 每个网格对象生成一个独立材质：基础色使用该对象顶点的 Lightmap 采样平均值，
+/// 每个网格对象保留逐顶点 Lightmap 采样颜色，材质基础色恢复纯白，
 /// 纹理保持原始逐面 UV；遮罩纹理启用 0.5 alpha cutoff，普通纹理不透明。
 pub fn scene_to_scene3d(scene: &Scene, width: u32, height: u32) -> Result<Scene3d, String> {
     scene_to_scene3d_view(
@@ -56,6 +56,7 @@ pub fn scene_to_scene3d_view(
         let id = index as u64 + 1;
         let positions: Vec<[f32; 3]> = object.vertices.iter().map(|v| v.position).collect();
         let uvs: Vec<[f32; 2]> = object.vertices.iter().map(|v| v.uv).collect();
+        let colors: Vec<[f32; 4]> = object.vertices.iter().map(vertex_light).collect();
         if positions.is_empty() || positions.len() % 3 != 0 {
             return Err(format!("object {index} is not a triangle list"));
         }
@@ -64,10 +65,10 @@ pub fn scene_to_scene3d_view(
             id,
             positions,
             uvs,
+            colors,
             indices,
         });
 
-        let light = object_light(object);
         let (texture, kind) = texture_for(scene, &texture_index, object.texture_asset)?;
         let texture = Scene3dTexture {
             width: texture.0,
@@ -76,7 +77,7 @@ pub fn scene_to_scene3d_view(
         };
         materials.push(Scene3dMaterial {
             id,
-            rgba: [light[0], light[1], light[2], 1.0],
+            rgba: [1.0, 1.0, 1.0, 1.0],
             texture: Some(texture),
             alpha_cutoff: if kind == TextureKind::Masked {
                 Some(0.5)
@@ -119,24 +120,17 @@ fn texture_for(
     Ok(((tex.width, tex.height, tex.rgba.to_vec()), tex.kind))
 }
 
-fn object_light(object: &SceneObject) -> [f32; 3] {
-    let n = object.vertices.len().max(1) as f32;
-    let mut sum = [0.0f32; 3];
-    for v in object.vertices.iter() {
-        sum[0] += v.color[0];
-        sum[1] += v.color[1];
-        sum[2] += v.color[2];
-    }
-    let lit = [
-        clamp01(sum[0] / n),
-        clamp01(sum[1] / n),
-        clamp01(sum[2] / n),
-    ];
-    expose_light(lit)
+fn vertex_light(vertex: &MeshVertex) -> [f32; 4] {
+    let light = expose_light([
+        clamp01(vertex.color[0]),
+        clamp01(vertex.color[1]),
+        clamp01(vertex.color[2]),
+    ]);
+    [light[0], light[1], light[2], 1.0]
 }
 
-/// GoldSrc Lightmap 是 0..1 的线性光采样，直接乘到直通颜色会明显偏暗；
-/// 场景层按显示伽马展开并给少量曝光。逐像素 Lightmap 仍需上游顶点色支持。
+/// GoldSrc Lightmap 采样是 0..1 的线性光值，直接输出会明显偏暗；
+/// 按显示伽马展开并给少量曝光，再由 Sparkle 顶点色在面上插值。
 fn expose_light(light: [f32; 3]) -> [f32; 3] {
     const DISPLAY_GAMMA: f32 = 1.8;
     const EXPOSURE: f32 = 1.15;

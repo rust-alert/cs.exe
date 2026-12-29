@@ -27,11 +27,11 @@ cs-scene = { path = "projects/engine/cs-scene" }
 cs-runtime = { path = "projects/engine/cs-runtime" }
 
 # One pinned Sparkle revision for every CounterStrike crate.
-sparkle-types = { git = "https://github.com/oovm/boost.rs.git", rev = "fdfcf564fa14eb4473c76e308609225029ff3ceb", package = "sparkle-types" }
-sparkle-ecs = { git = "https://github.com/oovm/boost.rs.git", rev = "fdfcf564fa14eb4473c76e308609225029ff3ceb", package = "sparkle-ecs" }
-sparkle-runtime = { git = "https://github.com/oovm/boost.rs.git", rev = "fdfcf564fa14eb4473c76e308609225029ff3ceb", package = "sparkle-runtime" }
-sparkle-harness = { git = "https://github.com/oovm/boost.rs.git", rev = "fdfcf564fa14eb4473c76e308609225029ff3ceb", package = "sparkle-harness", default-features = false }
-data-binary-png = { git = "https://github.com/oovm/boost.rs.git", rev = "fdfcf564fa14eb4473c76e308609225029ff3ceb", package = "data-binary-png" }
+sparkle-types = { git = "https://github.com/oovm/boost.rs.git", rev = "f8293e3c0ab2ae097a1c0d1f789c57fb8f85a9a6", package = "sparkle-types" }
+sparkle-ecs = { git = "https://github.com/oovm/boost.rs.git", rev = "f8293e3c0ab2ae097a1c0d1f789c57fb8f85a9a6", package = "sparkle-ecs" }
+sparkle-runtime = { git = "https://github.com/oovm/boost.rs.git", rev = "f8293e3c0ab2ae097a1c0d1f789c57fb8f85a9a6", package = "sparkle-runtime" }
+sparkle-harness = { git = "https://github.com/oovm/boost.rs.git", rev = "f8293e3c0ab2ae097a1c0d1f789c57fb8f85a9a6", package = "sparkle-harness", default-features = false }
+data-binary-png = { git = "https://github.com/oovm/boost.rs.git", rev = "f8293e3c0ab2ae097a1c0d1f789c57fb8f85a9a6", package = "data-binary-png" }
 
 [profile.release]
 opt-level = 3
