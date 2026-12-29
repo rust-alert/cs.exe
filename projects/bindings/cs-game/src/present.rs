@@ -127,10 +127,23 @@ fn object_light(object: &SceneObject) -> [f32; 3] {
         sum[1] += v.color[1];
         sum[2] += v.color[2];
     }
-    [
+    let lit = [
         clamp01(sum[0] / n),
         clamp01(sum[1] / n),
         clamp01(sum[2] / n),
+    ];
+    expose_light(lit)
+}
+
+/// GoldSrc Lightmap 是 0..1 的线性光采样，直接乘到直通颜色会明显偏暗；
+/// 场景层按显示伽马展开并给少量曝光。逐像素 Lightmap 仍需上游顶点色支持。
+fn expose_light(light: [f32; 3]) -> [f32; 3] {
+    const DISPLAY_GAMMA: f32 = 1.8;
+    const EXPOSURE: f32 = 1.15;
+    [
+        clamp01(light[0].powf(1.0 / DISPLAY_GAMMA) * EXPOSURE),
+        clamp01(light[1].powf(1.0 / DISPLAY_GAMMA) * EXPOSURE),
+        clamp01(light[2].powf(1.0 / DISPLAY_GAMMA) * EXPOSURE),
     ]
 }
 
@@ -362,6 +375,16 @@ mod tests {
         let m = view_projection(eye, 0.0, 640, 360);
         let right = project(m, [-1.0, 0.0, 10.0]);
         assert!(right[0] > 0.0, "right vector convention: {right:?}");
+    }
+
+    #[test]
+    fn exposure_brightens_midtones_and_clamps_highlights() {
+        let dark = expose_light([0.2, 0.3, 0.4]);
+        assert!(dark[0] > 0.4 && dark[0] < 0.7, "{dark:?}");
+        assert!(dark[1] > 0.55 && dark[2] > 0.65, "{dark:?}");
+        let bright = expose_light([1.0, 1.0, 1.0]);
+        assert_eq!(bright, [1.0, 1.0, 1.0]);
+        assert_eq!(expose_light([0.0, f32::NAN, 2.0]), [0.0, 1.0, 1.0]);
     }
 }
 
