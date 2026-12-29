@@ -7,6 +7,7 @@
 #![cfg(windows)]
 
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 use cs_runtime::{
     CsRuntime, KEY_A, KEY_D, KEY_DOWN, KEY_ESCAPE, KEY_LCTRL, KEY_LEFT, KEY_LSHIFT, KEY_R,
@@ -318,6 +319,9 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
     let device = renderer.device_identity().to_string();
     let mut draw_calls = first.draw_calls;
     let mut triangles = first.triangles;
+    let animated_lights = present::scene_has_animated_lightmaps(scene);
+    let light_clock = Instant::now();
+    let mut light_step = 0i64;
 
     let mut quit = false;
     let mut inputs = Vec::new();
@@ -361,10 +365,22 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
             }
             if let Some(state) = runtime.state() {
                 let now = (state.eye(), state.yaw_rad, state.pitch_rad);
-                if now != camera {
+                let current_light_step = if animated_lights {
+                    (light_clock.elapsed().as_secs_f32() / 0.1).floor() as i64
+                } else {
+                    light_step
+                };
+                if now != camera || current_light_step != light_step {
                     camera = now;
-                    scene3d = present::scene_to_scene3d_view(
-                        scene, camera.0, camera.1, camera.2, WIDTH, HEIGHT,
+                    light_step = current_light_step;
+                    scene3d = present::scene_to_scene3d_view_at(
+                        scene,
+                        camera.0,
+                        camera.1,
+                        camera.2,
+                        WIDTH,
+                        HEIGHT,
+                        light_step as f32 * 0.1,
                     )?;
                     let frame = renderer.present_scene(&scene3d).map_err(|e| e.to_string())?;
                     draw_calls = frame.draw_calls;

@@ -39,6 +39,19 @@ pub fn scene_to_scene3d_view(
     width: u32,
     height: u32,
 ) -> Result<Scene3d, String> {
+    scene_to_scene3d_view_at(scene, eye, yaw_rad, pitch_rad, width, height, 0.0)
+}
+
+/// 按给定世界时间合成多 style Lightmap 后适配场景。
+pub fn scene_to_scene3d_view_at(
+    scene: &Scene,
+    eye: Vec3,
+    yaw_rad: f32,
+    pitch_rad: f32,
+    width: u32,
+    height: u32,
+    light_time_seconds: f32,
+) -> Result<Scene3d, String> {
     if scene.objects.is_empty() {
         return Err("scene has no renderable objects".to_string());
     }
@@ -85,11 +98,7 @@ pub fn scene_to_scene3d_view(
             id,
             rgba: [1.0, 1.0, 1.0, 1.0],
             texture: Some(texture),
-            lightmap: object.lightmap.as_ref().map(|lightmap| Scene3dTexture {
-                width: lightmap.width,
-                height: lightmap.height,
-                rgba: lightmap.rgba.to_vec(),
-            }),
+            lightmap: Some(lightmap_texture(object, light_time_seconds)),
             alpha_cutoff: if kind == TextureKind::Masked {
                 Some(0.5)
             } else {
@@ -114,6 +123,37 @@ pub fn scene_to_scene3d_view(
         ),
     };
     Scene3d::new(view, geometries, materials, instances).map_err(|e| e.to_string())
+}
+
+/// 场景是否包含会随时间闪烁/脉冲的 GoldSrc Lightmap style。
+pub fn scene_has_animated_lightmaps(scene: &Scene) -> bool {
+    scene.objects.iter().any(|object| {
+        object
+            .lightmap_animation
+            .as_ref()
+            .is_some_and(|animation| animation.has_animated_styles())
+    })
+}
+
+fn lightmap_texture(object: &cs_scene::SceneObject, light_time_seconds: f32) -> Scene3dTexture {
+    if let Some(animation) = object.lightmap_animation.as_ref() {
+        if animation.has_animated_styles() {
+            return Scene3dTexture {
+                width: animation.width,
+                height: animation.height,
+                rgba: animation.blend_rgba(light_time_seconds),
+            };
+        }
+    }
+    let lightmap = object
+        .lightmap
+        .as_ref()
+        .expect("scene object has a lightmap whenever animation layers exist");
+    Scene3dTexture {
+        width: lightmap.width,
+        height: lightmap.height,
+        rgba: lightmap.rgba.to_vec(),
+    }
 }
 
 fn texture_for(

@@ -5,7 +5,10 @@
 
 use std::{fmt::Write as _, sync::Arc};
 
-use cs_assets::{AssetError, AssetReport, LoadedMap, MapTexture, MeshVertex, TextureKind, Vec3};
+use cs_assets::{
+    AssetError, AssetReport, LoadedMap, MapLightmapAnimation, MapTexture, MeshVertex, TextureKind,
+    Vec3,
+};
 
 mod resources;
 pub use resources::*;
@@ -77,6 +80,8 @@ pub struct SceneObject {
     pub transform: Transform,
     pub vertices: Arc<[MeshVertex]>,
     pub lightmap: Option<SceneLightmap>,
+    /// 多 style 原始 Lightmap 层；存在标准动画样式时由呈现层按时间合成。
+    pub lightmap_animation: Option<MapLightmapAnimation>,
     pub local_aabb: cs_types::Aabb,
     pub face_indices: Vec<usize>,
 }
@@ -121,6 +126,7 @@ impl Scene {
                         height: lightmap.height,
                         rgba: Arc::clone(&lightmap.rgba),
                     }),
+                    lightmap_animation: mesh.lightmap_animation.clone(),
                     local_aabb: mesh.local_aabb,
                     face_indices: mesh.face_indices.clone(),
                 }

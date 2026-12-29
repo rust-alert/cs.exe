@@ -7,7 +7,10 @@ pub mod install;
 pub mod palette;
 pub mod wad;
 
-pub use bsp::{LoadOptions, LoadedMap, MapMesh, MapTexture, load_bsp};
+pub use bsp::{
+    LoadOptions, LoadedMap, MapLightmap, MapLightmapAnimation, MapLightmapLayer, MapMesh,
+    MapTexture, light_style_intensity, load_bsp,
+};
 pub use cs_types::{Aabb, AssetError, AssetIssue, AssetReport, MeshVertex, TextureKind, Vec3};
 pub use install::{InstallLayout, discover_install, discover_map, resolve_install};
 

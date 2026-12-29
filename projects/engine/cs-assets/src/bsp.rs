@@ -61,11 +61,104 @@ pub struct MapLightmap {
     pub rgba: Arc<[u8]>,
 }
 
+/// 单个 GoldSrc light style 的原始线性 RGB 图集层（RGBA8，alpha=255）。
+#[derive(Debug, Clone)]
+pub struct MapLightmapLayer {
+    pub style: u8,
+    pub rgba: Arc<[u8]>,
+}
+
+/// 一个纹理桶的全部 Lightmap style 层；各层共享同一图集尺寸与顶点 UV。
+#[derive(Debug, Clone)]
+pub struct MapLightmapAnimation {
+    pub width: u32,
+    pub height: u32,
+    pub layers: Vec<MapLightmapLayer>,
+}
+
+impl MapLightmapAnimation {
+    /// 按 GoldSrc 面板样式合成当前时刻的显示光照图：原始线性样本加权叠加，
+    /// 再统一应用显示伽马与曝光，输出 RGBA8。
+    pub fn blend_rgba(&self, time_seconds: f32) -> Vec<u8> {
+        let pixels = (self.width as usize).saturating_mul(self.height as usize);
+        let mut out = vec![0u8; pixels * 4];
+        if pixels == 0 {
+            return out;
+        }
+        let weights: Vec<f32> = self
+            .layers
+            .iter()
+            .map(|layer| light_style_intensity(layer.style, time_seconds))
+            .collect();
+        for pixel in 0..pixels {
+            let mut rgb = [0.0f32; 3];
+            for (layer, weight) in self.layers.iter().zip(weights.iter().copied()) {
+                if weight == 0.0 {
+                    continue;
+                }
+                let src = pixel * 4;
+                for c in 0..3 {
+                    rgb[c] += layer.rgba[src + c] as f32 / 255.0 * weight;
+                }
+            }
+            let dst = pixel * 4;
+            out[dst] = (expose_channel(rgb[0]) * 255.0).round() as u8;
+            out[dst + 1] = (expose_channel(rgb[1]) * 255.0).round() as u8;
+            out[dst + 2] = (expose_channel(rgb[2]) * 255.0).round() as u8;
+            out[dst + 3] = 255;
+        }
+        out
+    }
+
+    /// 是否包含随时间变化的 GoldSrc 标准闪烁/脉冲样式（1..=11）。
+    pub fn has_animated_styles(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| (1..=11).contains(&layer.style))
+    }
+}
+
+/// GoldSrc 标准 light style 0..=11 的字符序列；每个字符持续 0.1 秒。
+/// `'a'` 为全灭，`'m'` 为正常满亮，`'z'` 约为两倍过亮。
+const STANDARD_LIGHT_STYLES: [&str; 12] = [
+    "m",
+    "mmnmmommommnonmmonqnmmo",
+    "abcdefghijklmnopqrstuvwxyzyxwvutsrqponmlkjihgfedcba",
+    "mmmmmaaaaammmmmaaaaaabcdefgabcdefg",
+    "mamamamamama",
+    "jklmnopqrstuvwxyzyxwvutsrqponmlkj",
+    "nmonqnmomnmomomno",
+    "mmmaaaabcdefgmmmmaaaammmaamm",
+    "mmmaaammmaaammmabcdefaaaammmmabcdefmmmaaaa",
+    "aaaaaaaazzzzzzzz",
+    "mmamammmmammamamaaamammma",
+    "abcdefghijklmnopqrrqponmlkjihgfedcba",
+];
+
+/// 某 light style 在给定时刻的相对光照强度。style 0 恒为 1；32..=63 等
+/// 开关灯样式离线默认点亮为 1；标准闪烁样式按 0.1 秒步进查表。
+pub fn light_style_intensity(style: u8, time_seconds: f32) -> f32 {
+    if style == 0 {
+        return 1.0;
+    }
+    let Some(pattern) = STANDARD_LIGHT_STYLES.get(style as usize) else {
+        return 1.0;
+    };
+    let bytes = pattern.as_bytes();
+    let step = (time_seconds.max(0.0) / 0.1).floor() as usize % bytes.len();
+    let level = bytes[step].saturating_sub(b'a') as f32;
+    // 'm' 是第 12 个字母，对应正常 1.0 强度。
+    level / 12.0
+}
+
 #[derive(Debug, Clone)]
 pub struct MapMesh {
     pub texture_index: usize,
     pub vertices: Arc<[MeshVertex]>,
+    /// 默认时刻（t=0）的合成显示光照图。
     pub lightmap: Option<MapLightmap>,
+    /// 原始多 style 层，供运行时按时间合成动态光照。
+    pub lightmap_animation: Option<MapLightmapAnimation>,
     pub local_aabb: Aabb,
     pub face_indices: Vec<usize>,
     pub revision: u64,
@@ -294,11 +387,23 @@ pub fn load_bsp(
             let w = bounds.width as u32;
             let h = bounds.height as u32;
             let (x, y) = bucket_atlases[tex_i].alloc(w, h);
-            bucket_atlases[tex_i].write_lightmap(x, y, w, h, &lighting, face.lightofs as usize);
+            let style_block = (w as usize) * (h as usize) * 3;
+            let style_count = light.style_count;
+            for (slot, &style) in face.styles[..style_count].iter().enumerate() {
+                bucket_atlases[tex_i].write_lightmap(
+                    style,
+                    x,
+                    y,
+                    w,
+                    h,
+                    &lighting,
+                    face.lightofs as usize + slot * style_block,
+                );
+            }
             (w, h, x, y)
         } else {
             let (x, y) = bucket_atlases[tex_i].alloc(1, 1);
-            bucket_atlases[tex_i].write_white(x, y);
+            bucket_atlases[tex_i].write_white(0, x, y);
             (1, 1, x, y)
         };
         for vertex in &mut face_vertices {
@@ -365,12 +470,28 @@ pub fn load_bsp(
                 None => Aabb::from_min_max(p, p),
             });
         }
-        let atlas = &mut bucket_atlases[i];
+        let atlas = &bucket_atlases[i];
         let lightmap = if atlas.height > 0 {
             Some(MapLightmap {
                 width: atlas.width,
                 height: atlas.height,
-                rgba: Arc::from(std::mem::take(&mut atlas.rgba)),
+                rgba: Arc::from(atlas.blend_rgba(0.0)),
+            })
+        } else {
+            None
+        };
+        let lightmap_animation = if atlas.height > 0 {
+            Some(MapLightmapAnimation {
+                width: atlas.width,
+                height: atlas.height,
+                layers: atlas
+                    .layers
+                    .iter()
+                    .map(|(style, rgba)| MapLightmapLayer {
+                        style: *style,
+                        rgba: Arc::from(rgba.clone()),
+                    })
+                    .collect(),
             })
         } else {
             None
@@ -379,6 +500,7 @@ pub fn load_bsp(
             texture_index: i,
             vertices: Arc::from(verts),
             lightmap,
+            lightmap_animation,
             local_aabb: bounds_of(&points),
             face_indices: bucket_faces[i].clone(),
             revision: 1,
@@ -432,6 +554,7 @@ struct CollectedVertex {
 struct LightSample {
     fullbright: bool,
     bounds: Option<LightBounds>,
+    style_count: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -452,7 +575,8 @@ struct LightAtlas {
     cursor_x: u32,
     cursor_y: u32,
     shelf_h: u32,
-    rgba: Vec<u8>,
+    /// 按 style 升序保存的原始线性 RGBA 层；未参与的像素为 0。
+    layers: Vec<(u8, Vec<u8>)>,
 }
 
 impl LightAtlas {
@@ -463,8 +587,29 @@ impl LightAtlas {
             cursor_x: 0,
             cursor_y: 0,
             shelf_h: 0,
-            rgba: Vec::new(),
+            layers: Vec::new(),
         }
+    }
+
+    fn resize_layers(&mut self) {
+        let bytes = (self.width * self.height * 4) as usize;
+        for (_, rgba) in &mut self.layers {
+            rgba.resize(bytes, 0);
+        }
+    }
+
+    fn layer_mut(&mut self, style: u8) -> &mut Vec<u8> {
+        if let Some(pos) = self.layers.iter().position(|(s, _)| *s == style) {
+            return &mut self.layers[pos].1;
+        }
+        let pos = self
+            .layers
+            .iter()
+            .position(|(s, _)| *s > style)
+            .unwrap_or(self.layers.len());
+        let bytes = (self.width * self.height * 4) as usize;
+        self.layers.insert(pos, (style, vec![0; bytes]));
+        &mut self.layers[pos].1
     }
 
     fn alloc(&mut self, w: u32, h: u32) -> (u32, u32) {
@@ -480,19 +625,20 @@ impl LightAtlas {
         let needed_h = self.cursor_y + self.shelf_h;
         if needed_h > self.height {
             self.height = needed_h;
-            self.rgba
-                .resize((self.width * self.height * 4) as usize, 255);
+            self.resize_layers();
         }
         (x, y)
     }
 
-    fn write_white(&mut self, x: u32, y: u32) {
+    fn write_white(&mut self, style: u8, x: u32, y: u32) {
         let idx = ((y * self.width + x) * 4) as usize;
-        self.rgba[idx..idx + 4].copy_from_slice(&[255, 255, 255, 255]);
+        let layer = self.layer_mut(style);
+        layer[idx..idx + 4].copy_from_slice(&[255, 255, 255, 255]);
     }
 
     fn write_lightmap(
         &mut self,
+        style: u8,
         x: u32,
         y: u32,
         width: u32,
@@ -500,23 +646,36 @@ impl LightAtlas {
         lighting: &[u8],
         ofs: usize,
     ) {
+        let atlas_width = self.width;
+        let layer = self.layer_mut(style);
         for row in 0..height {
             for col in 0..width {
                 let src = ofs + ((row * width + col) * 3) as usize;
-                let rgb = [
-                    expose_channel(lighting[src] as f32 / 255.0),
-                    expose_channel(lighting[src + 1] as f32 / 255.0),
-                    expose_channel(lighting[src + 2] as f32 / 255.0),
-                ];
-                let dst = (((y + row) * self.width + (x + col)) * 4) as usize;
-                self.rgba[dst..dst + 4].copy_from_slice(&[
-                    (rgb[0] * 255.0).round() as u8,
-                    (rgb[1] * 255.0).round() as u8,
-                    (rgb[2] * 255.0).round() as u8,
+                let dst = (((y + row) * atlas_width + (x + col)) * 4) as usize;
+                layer[dst..dst + 4].copy_from_slice(&[
+                    lighting[src],
+                    lighting[src + 1],
+                    lighting[src + 2],
                     255,
                 ]);
             }
         }
+    }
+
+    fn blend_rgba(&self, time_seconds: f32) -> Vec<u8> {
+        let animation = MapLightmapAnimation {
+            width: self.width,
+            height: self.height,
+            layers: self
+                .layers
+                .iter()
+                .map(|(style, rgba)| MapLightmapLayer {
+                    style: *style,
+                    rgba: Arc::from(rgba.clone()),
+                })
+                .collect(),
+        };
+        animation.blend_rgba(time_seconds)
     }
 }
 
@@ -572,11 +731,14 @@ fn sample_face_light(
     verts: &[CollectedVertex],
     _tex: &crate::wad::WadTexture,
 ) -> LightSample {
-    if face.lightofs < 0 || face.styles[0] == 255 || lighting.is_empty() || verts.len() < 3 {
-        return LightSample {
-            fullbright: true,
-            bounds: None,
-        };
+    let fullbright = LightSample {
+        fullbright: true,
+        bounds: None,
+        style_count: 0,
+    };
+    let style_count = face.styles.iter().take_while(|&&s| s != 255).count();
+    if face.lightofs < 0 || style_count == 0 || lighting.is_empty() || verts.len() < 3 {
+        return fullbright;
     }
     let min_s_px = verts
         .iter()
@@ -601,21 +763,24 @@ fn sample_face_light(
     let width = max_s - min_s + 1;
     let height = max_t - min_t + 1;
     if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
-        return LightSample {
-            fullbright: true,
-            bounds: None,
-        };
+        return fullbright;
     }
-    let bytes = (width as usize) * (height as usize) * 3;
+    let bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(3));
+    let Some(block_bytes) = bytes else {
+        return fullbright;
+    };
+    let total_bytes = match block_bytes.checked_mul(style_count) {
+        Some(total) => total,
+        None => return fullbright,
+    };
     let start = face.lightofs as usize;
     if start
-        .checked_add(bytes)
+        .checked_add(total_bytes)
         .is_none_or(|end| end > lighting.len())
     {
-        return LightSample {
-            fullbright: true,
-            bounds: None,
-        };
+        return fullbright;
     }
     let bounds = LightBounds {
         min_s,
@@ -626,6 +791,7 @@ fn sample_face_light(
     LightSample {
         fullbright: false,
         bounds: Some(bounds),
+        style_count,
     }
 }
 
@@ -1212,6 +1378,93 @@ mod tests {
             "failure counterexample: distinct light texels must differ"
         );
         assert!(uv0[0] > 0.0 && uv1[0] > 0.0 && uv1[1] == 0.5);
+    }
+
+    #[test]
+    fn multi_style_lightmap_layers_parse_blocks_and_blend_by_style() {
+        let face = Face {
+            planenum: 0,
+            side: 0,
+            firstedge: 0,
+            numedges: 3,
+            texinfo: 0,
+            styles: [0, 1, 255, 255],
+            lightofs: 0,
+        };
+        // 1x1 面：全部顶点落在同一个 16px 网格内，style 0 为红，style 1 为蓝；
+        // 两段必须连续存储在 lightofs 后。
+        let verts = vec![
+            CollectedVertex {
+                pos: Vec3::ZERO,
+                coord: TexCoordPx { s: 0.0, t: 0.0 },
+                lightmap_uv: [0.5, 0.5],
+                light_color: [1.0; 3],
+            },
+            CollectedVertex {
+                pos: Vec3::ZERO,
+                coord: TexCoordPx { s: 0.0, t: 0.0 },
+                lightmap_uv: [0.5, 0.5],
+                light_color: [1.0; 3],
+            },
+            CollectedVertex {
+                pos: Vec3::ZERO,
+                coord: TexCoordPx { s: 0.0, t: 0.0 },
+                lightmap_uv: [0.5, 0.5],
+                light_color: [1.0; 3],
+            },
+        ];
+        let lighting = [255u8, 0, 0, 0, 0, 255];
+        let tex = crate::wad::WadTexture {
+            name: "lit".to_string(),
+            width: 16,
+            height: 16,
+            rgba: Vec::new(),
+            kind: TextureKind::Opaque,
+            source_wad: PathBuf::from("test.wad"),
+        };
+        let light = sample_face_light(face, &lighting, &verts, &tex);
+        assert!(!light.fullbright);
+        assert_eq!(light.style_count, 2);
+        let mut atlas = LightAtlas::new();
+        let (x, y) = atlas.alloc(1, 1);
+        for (slot, style) in [0u8, 1].into_iter().enumerate() {
+            atlas.write_lightmap(
+                style,
+                x,
+                y,
+                1,
+                1,
+                &lighting,
+                slot * 3,
+            );
+        }
+        assert_eq!(atlas.layers.len(), 2);
+        assert_eq!(atlas.layers[0].0, 0);
+        assert_eq!(atlas.layers[0].1[0..3], [255, 0, 0]);
+        assert_eq!(atlas.layers[1].0, 1);
+        assert_eq!(atlas.layers[1].1[0..3], [0, 0, 255]);
+        // style 1 第二拍 'n' 比 'm' 更亮；style 2 慢脉冲首字符 'a' 全灭、1.2 秒回到 'm'。
+        assert_eq!(light_style_intensity(0, 5.0), 1.0);
+        assert!((light_style_intensity(1, 0.0) - 1.0).abs() < 1e-6);
+        assert!(light_style_intensity(1, 0.2) > light_style_intensity(1, 0.0));
+        assert_eq!(light_style_intensity(2, 0.0), 0.0);
+        assert!((light_style_intensity(2, 1.2) - 1.0).abs() < 1e-6);
+        let at_zero = atlas.blend_rgba(0.0);
+        assert_eq!(at_zero[0], 255, "red style 0 stays lit");
+        assert_eq!(at_zero[2], 255, "blue flicker style 1 is lit at char 'm'");
+        let animated = MapLightmapAnimation {
+            width: 1,
+            height: 1,
+            layers: vec![MapLightmapLayer {
+                style: 2,
+                rgba: Arc::from(vec![0u8, 0, 128, 255]),
+            }],
+        };
+        assert_eq!(animated.blend_rgba(0.0), [0, 0, 0, 255]);
+        assert!(animated.blend_rgba(1.2)[2] > 0);
+        // 截断第二段数据必须整面回退全亮，不能越界读取相邻面。
+        let truncated = sample_face_light(face, &lighting[..4], &verts, &tex);
+        assert!(truncated.fullbright);
     }
 
     #[test]

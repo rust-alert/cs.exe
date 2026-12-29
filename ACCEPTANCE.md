@@ -15,14 +15,14 @@
 
 ## 测试与命令
 
-- `cargo test --workspace --locked --offline --features cs-acceptance/dx12 --quiet`（设置 `CS_EVIDENCE_DIR`）退出 0；`cs-assets` 10、`cs-scene` 6、`cs-runtime` 4（含新增初始朝向）、`cs-acceptance` lifecycle 6、gpu_scene 12、geometry_g 10、`cs-game` present 投影 2 等全部通过。
-- 产品证据文件：`doctor.json`、`validate.json`、`report.json`、`launch-1.json`…`launch-3.json`、`launch-swapchain.json`、`launch-swapchain.png`、`harness-manifest.json`、`gpu\CS-Hxx\*`、`lifecycle\CS-H1x\*`。
-- 真实截图：`cs-capture\cs_italy.png`、`cs_italy.object-id.png`、`cs_italy.depth.png`、`cs_italy.capture.json`。
+- `cargo test --workspace --locked --offline --features cs-acceptance/dx12 --quiet`（设置 `CS_EVIDENCE_DIR`）退出 0；`cs-assets` 11（含多 style 块解析与按时间混合单测）、`cs-scene` 4、`cs-runtime` 4（含新增初始朝向）、`cs-acceptance` lifecycle 6、gpu_scene 12、geometry_g 4、`cs-game` present 投影/曝光 3 等全部通过。
+- 产品证据文件：`doctor.json`、`validate.json`、`report.json`、`launch-1.json`…`launch-3.json`、`launch-swapchain.json`、`launch-swapchain.png`、`launch-cs_havana.json`、`launch-cs_747-animated.json`、`harness-manifest.json`、`gpu\CS-Hxx\*`、`lifecycle\CS-H1x\*`。
+- 真实截图：`cs-capture\cs_italy.png`、`cs_italy.object-id.png`、`cs_italy.depth.png`、`cs_italy.capture.json`，以及多 style 地图 `cs-capture\cs_havana.*`、`cs-capture\cs_747.*`。
 
 ## 已知边界
 
 - Boost `1655d3775` 为正式三维场景增加逐像素 Lightmap：`Scene3dGeometry.lightmap_uvs` 第二套 UV、`Scene3dMaterial.lightmap` 第二张 RGBA8 纹理（`t1` 线性采样），`scene.hlsl` 将其 RGB 按片元采样乘入着色，缺省绑定 1×1 白色纹理；新增 2×1 明暗 Lightmap GPU 回归测试验证逐像素调制与 alpha 不受影响。
 - CounterStrike 的 `cs-assets` 现把每个 BSP 面的原始 RGB Lightmap 按纹理分桶 shelf-pack 到 512 宽的 RGBA 图集（显示伽马 1.8、曝光 1.15 直接烘入图集字节），顶点记录图集 UV，`cs-scene`/`SceneObject` 携带 Lightmap，`present` 传给 Sparkle 材质；全亮回退面写入 1×1 白色图块。真实 `cs_italy` 捕获 `visible_pixels=920374`、`identified_pixels=783463`，画面保持自然曝光。
-- 真实地图已达到逐像素 Lightmap 采样；大面内部光照由 BSP 原始光照图逐像素决定，不再依赖顶点平均或逐顶点插值。光照强度仍按 GoldSrc 单通道 RGB Lightmap 处理，未引入多 style 混合动画或动态光源。
+- 真实地图已达到逐像素 Lightmap 采样；大面内部光照由 BSP 原始光照图逐像素决定，不再依赖顶点平均或逐顶点插值。`cs-assets` 现解析每个面的完整 style 块序列（各 style 连续存放 `w*h*3` 字节），按纹理桶保留各 style 的原始线性 RGBA 图集层；`MapLightmapAnimation::blend_rgba` 按 GoldSrc 标准 light style 0..=11 的 0.1 秒字符表（`'a'` 全灭、`'m'` 正常、`'z'` 约 2 倍）加权合成后再应用显示伽马与曝光，开关灯样式 32..=63 等离线默认点亮为 1。`SceneObject`/`present` 按世界时间合成图集，`launch` 检测到标准动画样式时每 0.1 秒步进重绘并沿原生交换链呈现。真实多 style `cs_havana`（styles 0/32/33，148 对象）严格 validate 与 1280×720 capture 通过；`cs_747`（含动画 styles 4/10）validate、capture 与 30 帧 launch 通过（`rendered_frames=30`、`full_readbacks=0`）；`cs_italy` 重构后捕获 PNG 与重构前 SHA-256 完全一致。未实现实时动态光源与服务器触发的开关灯事件；离线模式开关灯固定默认点亮。
 - Boost `2b9c690cc` 增加原生交换链呈现：`Dx12Backend::create_swapchain` 创建 2 buffer、`FLIP_DISCARD`、`R8G8B8A8_UNORM` DXGI 交换链，`ResidentScene::present` 在 GPU 上 `CopyResource` 到当前 backbuffer、切回 `PRESENT` 后 `Present(1, 0)` 等待垂直同步，颜色目标恢复 `RENDER_TARGET`；隐藏窗口 GPU 回归测试连续呈现两帧并验证尺寸不匹配拒绝。Sparkle Harness `Dx12Scene3dRenderer::attach_swapchain` 把后续渲染帧接到窗口交换链；`launch.rs` 删除全部 GDI 绘图与像素搬运。
 - Boost `73ab2c636` 为 Sparkle Harness 增加 `Dx12Scene3dRenderer::present_scene`：只提交渲染并在已挂接交换链上呈现，返回宽度、提交序号、绘制/实例/三角统计与未递增的读回序号；`readback_count()` 记录整帧读回次数，另加隐藏窗口 GPU 回归验证连续两次呈现不读回、只有显式 `render` 才递增读回；`launch.rs` 已切换到该呈现路径，launch JSON 输出 `full_readbacks=0`。其他地图需有对应安装内容再验。本仓库不含任何商业素材。
