@@ -97,9 +97,9 @@ pub fn scene_to_scene3d_view(
         width,
         height,
         clear_color: [0.015, 0.02, 0.03, 1.0],
-        view_projection: transpose(view_projection_pitched(
+        view_projection: view_projection_pitched(
             eye, yaw_rad, pitch_rad, width, height,
-        )),
+        ),
     };
     Scene3d::new(view, geometries, materials, instances).map_err(|e| e.to_string())
 }
@@ -165,18 +165,6 @@ fn transform_matrix(t: Transform) -> [[f32; 4]; 4] {
     ]
 }
 
-/// `Dx12Scene3dRenderer` 的 ResidentScene 将 `Scene3dView.view_projection` 按行上传到
-/// `dot(world, view_projection[i])`，实际按列向量使用；产品侧在上传前转置一次以补偿，
-/// 使世界坐标得到真正的透视投影，而不是把世界原点直接当投影中心。
-fn transpose(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
-    let mut out = [[0.0f32; 4]; 4];
-    for r in 0..4 {
-        for c in 0..4 {
-            out[r][c] = m[c][r];
-        }
-    }
-    out
-}
 
 fn mul(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut out = [[0.0f32; 4]; 4];
