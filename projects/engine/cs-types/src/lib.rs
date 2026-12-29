@@ -34,15 +34,24 @@ impl AssetError {
     }
 
     pub fn io(path: impl Into<PathBuf>, error: &std::io::Error) -> Self {
-        Self::Io { path: Some(path.into()), message: error.to_string() }
+        Self::Io {
+            path: Some(path.into()),
+            message: error.to_string(),
+        }
     }
 }
 
 impl fmt::Display for AssetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io { path: Some(path), message } => write!(f, "IO {}: {message}", path.display()),
-            Self::Io { path: None, message } => write!(f, "IO: {message}"),
+            Self::Io {
+                path: Some(path),
+                message,
+            } => write!(f, "IO {}: {message}", path.display()),
+            Self::Io {
+                path: None,
+                message,
+            } => write!(f, "IO: {message}"),
             Self::Format(message) => f.write_str(message),
             Self::Install(message) => f.write_str(message),
             Self::Strict(message) => write!(f, "strict validation: {message}"),
@@ -61,7 +70,11 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
-    pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
+    pub const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
 
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }
@@ -105,7 +118,11 @@ impl Vec3 {
 
     pub fn normalized(self) -> Self {
         let len = self.length();
-        if len > 1e-6 { self.scale(1.0 / len) } else { Self::ZERO }
+        if len > 1e-6 {
+            self.scale(1.0 / len)
+        } else {
+            Self::ZERO
+        }
     }
 }
 
@@ -123,8 +140,16 @@ impl Aabb {
 
     pub fn union(self, rhs: Self) -> Self {
         Self {
-            min: Vec3::new(self.min.x.min(rhs.min.x), self.min.y.min(rhs.min.y), self.min.z.min(rhs.min.z)),
-            max: Vec3::new(self.max.x.max(rhs.max.x), self.max.y.max(rhs.max.y), self.max.z.max(rhs.max.z)),
+            min: Vec3::new(
+                self.min.x.min(rhs.min.x),
+                self.min.y.min(rhs.min.y),
+                self.min.z.min(rhs.min.z),
+            ),
+            max: Vec3::new(
+                self.max.x.max(rhs.max.x),
+                self.max.y.max(rhs.max.y),
+                self.max.z.max(rhs.max.z),
+            ),
         }
     }
 

@@ -80,12 +80,12 @@ impl WadBundle {
         let info_ofs = info_ofs as usize;
         let mut loaded = 0usize;
         for i in 0..num_lumps {
-            let Some(base) = info_ofs.checked_add(i.saturating_mul(32)) else { break };
+            let Some(base) = info_ofs.checked_add(i.saturating_mul(32)) else {
+                break;
+            };
             if base + 32 > bytes.len() {
-                self.failures.push(format!(
-                    "{}: lump 目录第 {i} 项越界",
-                    path.display()
-                ));
+                self.failures
+                    .push(format!("{}: lump 目录第 {i} 项越界", path.display()));
                 break;
             }
             let ofs = read_i32(&bytes, base)?;
@@ -97,24 +97,25 @@ impl WadBundle {
             }
             let (ofs, size) = (ofs as usize, size as usize);
             if ofs.checked_add(size).is_none_or(|end| end > bytes.len()) {
-                self.failures.push(format!(
-                    "{}: 纹理 {name} 数据越界",
-                    path.display()
-                ));
+                self.failures
+                    .push(format!("{}: 纹理 {name} 数据越界", path.display()));
                 continue;
             }
             let lower = name.to_ascii_lowercase();
-            let kind = if lower.starts_with('{') { TextureKind::Masked } else { TextureKind::Opaque };
-            match decode_miptex(&lower, &bytes[ofs..ofs + size], palette, kind, path) {
+            let kind = if lower.starts_with('{') {
+                TextureKind::Masked
+            } else {
+                TextureKind::Opaque
+            };
+            let wad3 = magic == b"WAD3";
+            match decode_miptex(&lower, &bytes[ofs..ofs + size], palette, kind, path, wad3) {
                 Some(texture) => {
                     self.textures.insert(lower, texture);
                     loaded += 1;
                 }
                 None => {
-                    self.failures.push(format!(
-                        "{}: 无法解码纹理 {name}",
-                        path.display()
-                    ));
+                    self.failures
+                        .push(format!("{}: 无法解码纹理 {name}", path.display()));
                 }
             }
         }
@@ -167,7 +168,11 @@ pub fn load_named_wads(
             continue;
         }
         let mut found = false;
-        for base in [layout.cstrike.as_path(), layout.valve.as_path(), layout.root.as_path()] {
+        for base in [
+            layout.cstrike.as_path(),
+            layout.valve.as_path(),
+            layout.root.as_path(),
+        ] {
             let path = base.join(&file);
             if path.is_file() {
                 found = true;
@@ -178,7 +183,9 @@ pub fn load_named_wads(
             }
         }
         if !found {
-            bundle.failures.push(format!("找不到 entity 引用的 WAD：{}", name));
+            bundle
+                .failures
+                .push(format!("找不到 entity 引用的 WAD：{}", name));
         }
     }
     Ok(())
@@ -190,6 +197,7 @@ fn decode_miptex(
     palette: &[u8],
     kind: TextureKind,
     source: &Path,
+    wad3: bool,
 ) -> Option<WadTexture> {
     if lump.len() < 40 {
         return None;
@@ -199,16 +207,56 @@ fn decode_miptex(
     if width == 0 || height == 0 || width > 4096 || height > 4096 {
         return None;
     }
-    let mip0_ofs = read_u32_at(lump, 24)? as usize;
+    let mip_offsets = [
+        read_u32_at(lump, 24)? as usize,
+        read_u32_at(lump, 28)? as usize,
+        read_u32_at(lump, 32)? as usize,
+        read_u32_at(lump, 36)? as usize,
+    ];
+    let mip0_ofs = mip_offsets[0];
     let px_count = (width as usize).checked_mul(height as usize)?;
     let end = mip0_ofs.checked_add(px_count)?;
     if end > lump.len() {
         return None;
     }
     let index = &lump[mip0_ofs..end];
+    // WAD3 在四张 mip（宽/1、/2、/4、/8）之后附带本纹理自有调色板：
+    // uint16 palette_size + RGB 三字节条目。GoldSrc 纹理颜色须用这张内嵌表，
+    // 不能用 gfx/palette.lmp 直接映射，否则画面会成为彩色噪点。
+    let mut embedded_rgba: Option<Vec<u8>> = None;
+    if wad3 && mip_offsets[3] > mip_offsets[2] && mip_offsets[3] > mip_offsets[1] {
+        let last_w = (width / 8).max(1) as usize;
+        let last_h = (height / 8).max(1) as usize;
+        let pal_ofs = mip_offsets[3].checked_add(last_w.checked_mul(last_h)?)?;
+        if pal_ofs + 2 <= lump.len() {
+            let count = u16::from_le_bytes([lump[pal_ofs], lump[pal_ofs + 1]]);
+            let count = count.min(256) as usize;
+            let rgb_start = pal_ofs + 2;
+            if count > 0 && rgb_start + count * 3 <= lump.len() {
+                let mut rgba = Vec::with_capacity(count * 4);
+                for i in 0..count {
+                    rgba.push(lump[rgb_start + i * 3]);
+                    rgba.push(lump[rgb_start + i * 3 + 1]);
+                    rgba.push(lump[rgb_start + i * 3 + 2]);
+                    rgba.push(255);
+                }
+                embedded_rgba = Some(rgba);
+            }
+        }
+    }
     let rgba = match kind {
-        TextureKind::Opaque => palette::index_to_rgba(index, palette, width, height),
-        TextureKind::Masked => palette::index_to_rgba_masked(index, palette, width, height),
+        TextureKind::Opaque => palette::index_to_rgba(
+            index,
+            embedded_rgba.as_deref().unwrap_or(palette),
+            width,
+            height,
+        ),
+        TextureKind::Masked => palette::index_to_rgba_masked(
+            index,
+            embedded_rgba.as_deref().unwrap_or(palette),
+            width,
+            height,
+        ),
     };
     Some(WadTexture {
         name: name.to_string(),
@@ -221,7 +269,9 @@ fn decode_miptex(
 }
 
 fn read_i32(data: &[u8], ofs: usize) -> Result<i32, AssetError> {
-    let end = ofs.checked_add(4).ok_or_else(|| AssetError::format("WAD 偏移溢出"))?;
+    let end = ofs
+        .checked_add(4)
+        .ok_or_else(|| AssetError::format("WAD 偏移溢出"))?;
     let slice = data
         .get(ofs..end)
         .ok_or_else(|| AssetError::format("WAD 读取越界"))?;
@@ -236,4 +286,60 @@ fn read_u32_at(data: &[u8], ofs: usize) -> Option<u32> {
 fn c_str(raw: &[u8]) -> &str {
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
     std::str::from_utf8(&raw[..end]).unwrap_or("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_miptex(embedded: bool) -> Vec<u8> {
+        // 4x4：四张 mip 为 16、4、1、1 字节，内嵌调色板紧随其后。
+        let mut lump = vec![0u8; 40];
+        lump[..4].copy_from_slice(b"test");
+        lump[16..20].copy_from_slice(&4u32.to_le_bytes());
+        lump[20..24].copy_from_slice(&4u32.to_le_bytes());
+        lump[24..28].copy_from_slice(&40u32.to_le_bytes());
+        lump[28..32].copy_from_slice(&56u32.to_le_bytes());
+        lump[32..36].copy_from_slice(&60u32.to_le_bytes());
+        lump[36..40].copy_from_slice(&61u32.to_le_bytes());
+        if embedded {
+            lump.resize(62, 1u8);
+            lump.extend_from_slice(&3u16.to_le_bytes());
+            lump.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0, 255]);
+        } else {
+            lump.resize(62, 1u8);
+        }
+        lump
+    }
+
+    #[test]
+    fn wad3_uses_texture_embedded_palette_not_global_palette() {
+        // 外部调色板索引 1 为灰蓝色，内嵌调色板索引 1 为纯绿。
+        let global = [0u8, 0, 0, 255, 10, 20, 30, 255];
+        let tex = decode_miptex(
+            "test",
+            &synthetic_miptex(true),
+            &global,
+            TextureKind::Opaque,
+            Path::new("x"),
+            true,
+        )
+        .expect("decode");
+        assert_eq!(&tex.rgba[0..4], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn wad2_falls_back_to_global_palette() {
+        let global = [0u8, 0, 0, 255, 10, 20, 30, 255];
+        let tex = decode_miptex(
+            "test",
+            &synthetic_miptex(false),
+            &global,
+            TextureKind::Opaque,
+            Path::new("x"),
+            false,
+        )
+        .expect("decode");
+        assert_eq!(&tex.rgba[0..4], &[10, 20, 30, 255]);
+    }
 }

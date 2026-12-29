@@ -7,6 +7,9 @@ use std::{fmt::Write as _, sync::Arc};
 
 use cs_assets::{AssetError, AssetReport, LoadedMap, MapTexture, MeshVertex, TextureKind, Vec3};
 
+mod resources;
+pub use resources::*;
+
 /// 资产定义身份。由来源与内容派生，不依赖加载顺序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AssetId(pub u64);
@@ -25,12 +28,20 @@ pub struct Transform {
 
 impl Default for Transform {
     fn default() -> Self {
-        Self { translation: [0.0; 3], rotation_y_rad: 0.0, scale: [1.0; 3] }
+        Self {
+            translation: [0.0; 3],
+            rotation_y_rad: 0.0,
+            scale: [1.0; 3],
+        }
     }
 }
 
 impl Transform {
-    pub const IDENTITY: Self = Self { translation: [0.0; 3], rotation_y_rad: 0.0, scale: [1.0; 3] };
+    pub const IDENTITY: Self = Self {
+        translation: [0.0; 3],
+        rotation_y_rad: 0.0,
+        scale: [1.0; 3],
+    };
 }
 
 /// 场景纹理资源。
@@ -66,6 +77,7 @@ pub struct SceneObject {
 pub struct Scene {
     pub name: String,
     pub spawn_eye: Vec3,
+    pub spawn_yaw_rad: f32,
     pub bounds: cs_types::Aabb,
     pub textures: Vec<SceneTexture>,
     pub objects: Vec<SceneObject>,
@@ -75,11 +87,7 @@ pub struct Scene {
 impl Scene {
     /// 从只读地图建立场景；每个网格和纹理都获得稳定身份。
     pub fn from_map(map: LoadedMap) -> Self {
-        let textures: Vec<SceneTexture> = map
-            .textures
-            .iter()
-            .map(scene_texture)
-            .collect();
+        let textures: Vec<SceneTexture> = map.textures.iter().map(scene_texture).collect();
         let objects = map
             .meshes
             .iter()
@@ -108,6 +116,7 @@ impl Scene {
         Self {
             name: map.name,
             spawn_eye: map.spawn_eye,
+            spawn_yaw_rad: map.spawn_yaw_rad,
             bounds: map.bounds,
             textures,
             objects,
@@ -171,14 +180,42 @@ impl Scene {
         s.push('{');
         let _ = write!(
             s,
-            "\"name\":\"{}\",\"objects\":{},\"textures\":{},\"spawn_eye\":[{:.4},{:.4},{:.4}],",
+            "\"name\":\"{}\",\"objects\":{},\"textures\":{},\"spawn_eye\":[{:.4},{:.4},{:.4}],\"spawn_yaw_rad\":{:.6},\"bounds\":{{\"min\":[{:.4},{:.4},{:.4}],\"max\":[{:.4},{:.4},{:.4}]}},\"objects_detail\":[",
             json_escape(&self.name),
             self.objects.len(),
             self.textures.len(),
             self.spawn_eye.x,
             self.spawn_eye.y,
-            self.spawn_eye.z
+            self.spawn_eye.z,
+            self.spawn_yaw_rad,
+            self.bounds.min.x,
+            self.bounds.min.y,
+            self.bounds.min.z,
+            self.bounds.max.x,
+            self.bounds.max.y,
+            self.bounds.max.z
         );
+        for (i, obj) in self.objects.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            let _ = write!(
+                s,
+                "{{\"id\":\"{:016x}\",\"mesh\":{},\"vertices\":{},\"texture\":\"{:016x}\",\"faces\":{},\"bounds\":{{\"min\":[{:.3},{:.3},{:.3}],\"max\":[{:.3},{:.3},{:.3}]}}}}",
+                obj.id.0,
+                obj.mesh_index,
+                obj.vertices.len(),
+                obj.texture_asset.0,
+                obj.face_indices.len(),
+                obj.local_aabb.min.x,
+                obj.local_aabb.min.y,
+                obj.local_aabb.min.z,
+                obj.local_aabb.max.x,
+                obj.local_aabb.max.y,
+                obj.local_aabb.max.z
+            );
+        }
+        s.push_str("],");
         s.push_str("\"asset_report\":{");
         let r = &self.asset_report;
         let _ = write!(

@@ -1,0 +1,382 @@
+//! Scene -> Sparkle 正式三维场景适配，以及真实 DX12 截图写入。
+//!
+//! 该模块不实现渲染器：几何、UV、纹理与光照来自 `cs_scene`，绘制由
+//! `sparkle-harness` 的 `Dx12Scene3dRenderer` 完成。
+
+use std::path::Path;
+
+use cs_scene::{Scene, SceneObject, Transform};
+use cs_types::{TextureKind, Vec3};
+use sparkle_harness::{
+    Dx12Scene3dRenderer, Scene3d, Scene3dGeometry, Scene3dInstance, Scene3dMaterial,
+    Scene3dRenderer, Scene3dTexture, Scene3dView,
+};
+
+pub const DEFAULT_CAPTURE_WIDTH: u32 = 1280;
+pub const DEFAULT_CAPTURE_HEIGHT: u32 = 720;
+
+/// 将产品场景适配为标准三维 Harness 场景。
+///
+/// 每个网格对象生成一个独立材质：基础色使用该对象顶点的 Lightmap 采样平均值，
+/// 纹理保持原始逐面 UV；遮罩纹理启用 0.5 alpha cutoff，普通纹理不透明。
+pub fn scene_to_scene3d(scene: &Scene, width: u32, height: u32) -> Result<Scene3d, String> {
+    scene_to_scene3d_view(
+        scene,
+        scene.spawn_eye,
+        scene.spawn_yaw_rad,
+        0.0,
+        width,
+        height,
+    )
+}
+
+/// 使用指定相机快照适配场景，供桌面宿主在固定步推进后重绘。
+pub fn scene_to_scene3d_view(
+    scene: &Scene,
+    eye: Vec3,
+    yaw_rad: f32,
+    pitch_rad: f32,
+    width: u32,
+    height: u32,
+) -> Result<Scene3d, String> {
+    if scene.objects.is_empty() {
+        return Err("scene has no renderable objects".to_string());
+    }
+    let mut geometries = Vec::with_capacity(scene.objects.len());
+    let mut materials = Vec::with_capacity(scene.objects.len());
+    let mut instances = Vec::with_capacity(scene.objects.len());
+    let texture_index = scene
+        .textures
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.asset_id, i))
+        .collect::<std::collections::BTreeMap<_, _>>();
+
+    for (index, object) in scene.objects.iter().enumerate() {
+        let id = index as u64 + 1;
+        let positions: Vec<[f32; 3]> = object.vertices.iter().map(|v| v.position).collect();
+        let uvs: Vec<[f32; 2]> = object.vertices.iter().map(|v| v.uv).collect();
+        if positions.is_empty() || positions.len() % 3 != 0 {
+            return Err(format!("object {index} is not a triangle list"));
+        }
+        let indices: Vec<u32> = (0..positions.len() as u32).collect();
+        geometries.push(Scene3dGeometry {
+            id,
+            positions,
+            uvs,
+            indices,
+        });
+
+        let light = object_light(object);
+        let (texture, kind) = texture_for(scene, &texture_index, object.texture_asset)?;
+        let texture = Scene3dTexture {
+            width: texture.0,
+            height: texture.1,
+            rgba: texture.2,
+        };
+        materials.push(Scene3dMaterial {
+            id,
+            rgba: [light[0], light[1], light[2], 1.0],
+            texture: Some(texture),
+            alpha_cutoff: if kind == TextureKind::Masked {
+                Some(0.5)
+            } else {
+                None
+            },
+        });
+        instances.push(Scene3dInstance {
+            object_id: (index + 1) as u32,
+            geometry: id,
+            material: id,
+            transform: transform_matrix(object.transform),
+            visible: true,
+        });
+    }
+
+    let view = Scene3dView {
+        width,
+        height,
+        clear_color: [0.015, 0.02, 0.03, 1.0],
+        view_projection: transpose(view_projection_pitched(
+            eye, yaw_rad, pitch_rad, width, height,
+        )),
+    };
+    Scene3d::new(view, geometries, materials, instances).map_err(|e| e.to_string())
+}
+
+fn texture_for(
+    scene: &Scene,
+    index: &std::collections::BTreeMap<cs_scene::AssetId, usize>,
+    asset: cs_scene::AssetId,
+) -> Result<((u32, u32, Vec<u8>), TextureKind), String> {
+    let Some(&i) = index.get(&asset) else {
+        return Err(format!(
+            "object references missing texture asset {:016x}",
+            asset.0
+        ));
+    };
+    let tex = &scene.textures[i];
+    Ok(((tex.width, tex.height, tex.rgba.to_vec()), tex.kind))
+}
+
+fn object_light(object: &SceneObject) -> [f32; 3] {
+    let n = object.vertices.len().max(1) as f32;
+    let mut sum = [0.0f32; 3];
+    for v in object.vertices.iter() {
+        sum[0] += v.color[0];
+        sum[1] += v.color[1];
+        sum[2] += v.color[2];
+    }
+    [
+        clamp01(sum[0] / n),
+        clamp01(sum[1] / n),
+        clamp01(sum[2] / n),
+    ]
+}
+
+fn clamp01(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+fn transform_matrix(t: Transform) -> [[f32; 4]; 4] {
+    let (s, c) = t.rotation_y_rad.sin_cos();
+    [
+        [t.scale[0] * c, 0.0, -t.scale[0] * s, 0.0],
+        [0.0, t.scale[1], 0.0, 0.0],
+        [t.scale[2] * s, 0.0, t.scale[2] * c, 0.0],
+        [t.translation[0], t.translation[1], t.translation[2], 1.0],
+    ]
+}
+
+/// `Dx12Scene3dRenderer` 的 ResidentScene 将 `Scene3dView.view_projection` 按行上传到
+/// `dot(world, view_projection[i])`，实际按列向量使用；产品侧在上传前转置一次以补偿，
+/// 使世界坐标得到真正的透视投影，而不是把世界原点直接当投影中心。
+fn transpose(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut out = [[0.0f32; 4]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[r][c] = m[c][r];
+        }
+    }
+    out
+}
+
+fn mul(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut out = [[0.0f32; 4]; 4];
+    for row in 0..4 {
+        for col in 0..4 {
+            let mut sum = 0.0f32;
+            for k in 0..4 {
+                sum += a[row][k] * b[k][col];
+            }
+            out[row][col] = sum;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+fn view_projection(eye: Vec3, yaw_rad: f32, width: u32, height: u32) -> [[f32; 4]; 4] {
+    view_projection_pitched(eye, yaw_rad, 0.0, width, height)
+}
+
+fn view_projection_pitched(
+    eye: Vec3,
+    yaw_rad: f32,
+    pitch_rad: f32,
+    width: u32,
+    height: u32,
+) -> [[f32; 4]; 4] {
+    let cp = pitch_rad.cos();
+    let forward = Vec3::new(cp * yaw_rad.sin(), pitch_rad.sin(), cp * yaw_rad.cos()).normalized();
+    let up_world = Vec3::new(0.0, 1.0, 0.0);
+    let right = forward.cross(up_world).normalized();
+    let up = right.cross(forward).normalized();
+    let view = [
+        [right.x, up.x, forward.x, 0.0],
+        [right.y, up.y, forward.y, 0.0],
+        [right.z, up.z, forward.z, 0.0],
+        [-eye.dot(right), -eye.dot(up), -eye.dot(forward), 1.0],
+    ];
+    let aspect = width.max(1) as f32 / height.max(1) as f32;
+    let fov_y = 75.0f32.to_radians();
+    let f = 1.0 / (fov_y * 0.5).tan();
+    let near = 0.05f32;
+    let far = 4096.0f32;
+    let projection = [
+        [f / aspect, 0.0, 0.0, 0.0],
+        [0.0, f, 0.0, 0.0],
+        [0.0, 0.0, far / (far - near), 1.0],
+        [0.0, 0.0, -near * far / (far - near), 0.0],
+    ];
+    mul(view, projection)
+}
+
+/// 真实 DX12 截图结果；颜色图由调用方决定是否落盘。
+pub struct CapturedFrame {
+    pub frame: sparkle_harness::Scene3dFrame,
+    pub backend: String,
+}
+
+pub fn render_scene(scene: &Scene3d) -> Result<CapturedFrame, String> {
+    let mut renderer = Dx12Scene3dRenderer::new().map_err(|e| e.to_string())?;
+    render_with(&mut renderer, scene)
+}
+
+pub fn render_with(
+    renderer: &mut Dx12Scene3dRenderer,
+    scene: &Scene3d,
+) -> Result<CapturedFrame, String> {
+    let backend = renderer.backend_name().to_string();
+    let frame = renderer.render(scene).map_err(|e| e.to_string())?;
+    Ok(CapturedFrame { frame, backend })
+}
+
+/// 写出颜色 PNG、对象 ID PNG（灰度）与深度 PNG（灰度量化），并返回 JSON 摘要。
+pub fn write_capture(out: &Path, captured: &CapturedFrame) -> Result<String, String> {
+    let frame = &captured.frame;
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+    }
+    data_binary_png::write_png(out, frame.width, frame.height, &frame.color)
+        .map_err(|e| format!("write {}: {e}", out.display()))?;
+    let stem = out.with_extension("");
+    let id_path = format!("{}.object-id.png", stem.display());
+    let mut ids = Vec::with_capacity(frame.object_ids.len() * 4);
+    for &id in &frame.object_ids {
+        let v = ((id & 0xff) as u8).max(if id == 0 { 0 } else { 1 });
+        ids.extend_from_slice(&[v, v, v, 255]);
+    }
+    data_binary_png::write_png(Path::new(&id_path), frame.width, frame.height, &ids)
+        .map_err(|e| format!("write {id_path}: {e}"))?;
+    let depth_path = format!("{}.depth.png", stem.display());
+    let mut depth = Vec::with_capacity(frame.depth.len() * 4);
+    for &d in &frame.depth {
+        let v = ((1.0 - d.clamp(0.0, 1.0)) * 255.0).round() as u8;
+        depth.extend_from_slice(&[v, v, v, 255]);
+    }
+    data_binary_png::write_png(Path::new(&depth_path), frame.width, frame.height, &depth)
+        .map_err(|e| format!("write {depth_path}: {e}"))?;
+
+    let visible = frame
+        .color
+        .chunks_exact(4)
+        .filter(|p| p[3] > 0 && (p[0] > 0 || p[1] > 0 || p[2] > 0))
+        .count();
+    let identified = frame.object_ids.iter().filter(|id| **id != 0).count();
+    let min_depth = frame
+        .depth
+        .iter()
+        .copied()
+        .filter(|d| d.is_finite())
+        .fold(f32::INFINITY, f32::min);
+    let max_depth = frame
+        .depth
+        .iter()
+        .copied()
+        .filter(|d| d.is_finite())
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_id = frame.object_ids.iter().copied().max().unwrap_or(0) as usize;
+    let mut counts = vec![0usize; max_id + 1];
+    for &id in &frame.object_ids {
+        counts[id as usize] += 1;
+    }
+    let mut histogram = counts
+        .iter()
+        .enumerate()
+        .filter(|(id, count)| *id != 0 && **count > 0)
+        .map(|(id, count)| (id, *count))
+        .collect::<Vec<_>>();
+    histogram.sort_by(|a, b| b.1.cmp(&a.1));
+    let top_ids = histogram
+        .iter()
+        .take(8)
+        .map(|(id, count)| format!("{{\"id\":{id},\"pixels\":{count}}}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    Ok(format!(
+        "{{\"backend\":\"{}\",\"device\":\"{}\",\"width\":{},\"height\":{},\"submit_seq\":{},\"readback_seq\":{},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"visible_pixels\":{},\"identified_pixels\":{},\"depth_min\":{:.6},\"depth_max\":{:.6},\"top_object_ids\":[{}],\"color_png\":\"{}\",\"object_id_png\":\"{}\",\"depth_png\":\"{}\"}}",
+        json_escape(&captured.backend),
+        json_escape(&frame.device),
+        frame.width,
+        frame.height,
+        frame.submit_seq,
+        frame.readback_seq,
+        frame.draw_calls,
+        frame.instances,
+        frame.triangles,
+        visible,
+        identified,
+        if min_depth.is_finite() {
+            min_depth
+        } else {
+            0.0
+        },
+        if max_depth.is_finite() {
+            max_depth
+        } else {
+            0.0
+        },
+        top_ids,
+        json_escape(&out.display().to_string()),
+        json_escape(&id_path),
+        json_escape(&depth_path)
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(m: [[f32; 4]; 4], p: [f32; 3]) -> [f32; 4] {
+        let v = [p[0], p[1], p[2], 1.0];
+        let mut out = [0.0f32; 4];
+        for c in 0..4 {
+            for k in 0..4 {
+                out[c] += v[k] * m[k][c];
+            }
+        }
+        [out[0] / out[3], out[1] / out[3], out[2] / out[3], out[3]]
+    }
+
+    #[test]
+    fn view_projection_projects_forward_point_to_screen_center() {
+        let eye = Vec3::new(-19.5, -3.48, 47.14);
+        let yaw = 3.124;
+        let m = view_projection(eye, yaw, 640, 360);
+        let ahead = project(m, [eye.x + 0.017, eye.y, eye.z - 10.0]);
+        assert!(ahead[0].abs() < 0.05 && ahead[1].abs() < 0.05, "{ahead:?}");
+        assert!(ahead[2] > 0.9 && ahead[3] > 9.0, "{ahead:?}");
+    }
+
+    #[test]
+    fn view_projection_projects_right_point_to_positive_x() {
+        let eye = Vec3::new(0.0, 0.0, 0.0);
+        let m = view_projection(eye, 0.0, 640, 360);
+        let right = project(m, [-1.0, 0.0, 10.0]);
+        assert!(right[0] > 0.0, "right vector convention: {right:?}");
+    }
+}
+
+fn json_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}

@@ -1,0 +1,27 @@
+# CounterStrike L0–L5 验收报告（2026-12-29）
+
+本报告对应《CounterStrike 独立化与 Sparkle 三维接入整改计划》最终复验。证据目录：`E:\spark 花火引擎\.acceptance\cs-evidence`；真实截图目录：`E:\spark 花火引擎\.acceptance\cs-capture`。临时源与目标目录均在 E 盘。
+
+## 逐层结论
+
+| 层级 | 结论 | 实测证据 |
+|---|---|---|
+| L0 源码恢复 | 通过 | 独立仓库 `E:\spark 花火引擎\CounterStrike`，分支 `dev`，无 `origin`；初始恢复提交 `6b34409`，本阶段改动随后提交。旧 Terraria 工作树保全在 `CounterStrike.terraria-legacy-795d0ec`（HEAD `795d0ec`），未作为依赖来源。 |
+| L1 构建 | 通过 | `cargo metadata --frozen --format-version 1 --offline`、`cargo build --workspace --locked --offline` 均退出 0；workspace 6 个成员；所有 Sparkle 依赖固定到单一 Boost 修订 `e47a966bc974b3c4bf432149b89cf0ed7d2467e9`；源码中 `SparkEngine`/`terraria` 残留为 0；`node --check scripts/launch.mjs`、`counterstrike.mjs` 退出 0。 |
+| L2 运行时 | 通过 | `report --steps 600` 返回 `passed=true`：连续三次固定步摘要一致，30/60/144 Hz 显示组织下 600 步摘要一致，均为 `eye=[-21.5442,-3.4289,51.8306] yaw=0.08800 pitch=0.02200 grab=true exit=false captures=1 steps=600`。权威状态由 `cs-runtime` 的 Sparkle Runtime 固定步推进，桌面与验收共用同一 Runtime。 |
+| L3 场景 | 通过 | 真实 `cs_italy`：`source_faces=8528`、`accepted_faces=7839`、`excluded_faces=689`、`missing_resources=0`、`unsupported_features=0`、`invalid_references=0`、`renderable_meshes=87`、`unclassified_faces=0`；严格 `validate` 通过。G01–G10 与资源生命周期测试通过；WAD3 改为读取每纹理内嵌调色板，修复全场景纹理彩噪。 |
+| L4 图形 | 通过 | 真实 DX12：`hardware-backend-dx12`、`AMD Radeon 780M Graphics`。`capture cs_italy` 输出 1280×720 颜色图、对象 ID 图、深度图与 `cs_italy.capture.json`：`draw_calls=87`、`triangles=21038`、`visible_pixels=920011`、`identified_pixels=783463`。CS-H01–H15 渲染/拒绝用例与 H16–H18 生命周期用例通过；每例证据目录含 input、scene-report、resource-report、gpu-evidence、state-trajectory、expected、diff-report、actual.png、object-id.png、depth.png 与 harness `frame-0001.png`。 |
+| L5 产品 | 通过 | `doctor`/`validate`/`report`/`capture`/`launch` 正式命令均退出 0；`pnpm launch -- --frames 5` 在自动发现安装下连续运行三次均退出 0，且每次推进 5 步、窗口创建成功。运行中由外部进程读到窗口 `CounterStrike — cs_italy`，截图 `cs-evidence\launch-window.png` 显示真实街巷与建筑。错误路径：不完整安装退出 1，未知参数退出 2。 |
+
+## 测试与命令
+
+- `cargo test --workspace --locked --offline --features cs-acceptance/dx12 --quiet`（设置 `CS_EVIDENCE_DIR`）退出 0；`cs-assets` 10、`cs-scene` 6、`cs-runtime` 4（含新增初始朝向）、`cs-acceptance` lifecycle 6、gpu_scene 12、geometry_g 10、`cs-game` present 投影 2 等全部通过。
+- 产品证据文件：`doctor.json`、`validate.json`、`report.json`、`launch-1.json`…`launch-3.json`、`harness-manifest.json`、`gpu\CS-Hxx\*`、`lifecycle\CS-H1x\*`。
+- 真实截图：`cs-capture\cs_italy.png`、`cs_italy.object-id.png`、`cs_italy.depth.png`、`cs_italy.capture.json`。
+
+## 已知边界
+
+- 固定 Boost 修订的 `Dx12Scene3dRenderer` 将 `view_projection` 按行上传、着色器按列使用；产品侧在 `present::transpose` 补偿，并以 G01/G07 等相机反例验证。若升级 Boost 修订须重新验证该补偿。
+- 固定 Boost 修订尚无交换链呈现接口；`launch` 使用真实 Win32 窗口接收键鼠输入、Sparkle Runtime 固定步推进相机、Sparkle DX12 离屏渲染后经 GDI 呈现像素，不宣称原生交换链或垂直同步。
+- 真实地图当前按对象顶点平均 Lightmap 上色，尚未逐像素采样 Lightmap，画面整体偏暗；这是后续上游/适配增强项，不影响几何、纹理、遮挡与对象 ID 的正确性。
+- 本机只对真实安装的 `cs_italy` 做了完整实测；其他地图需有对应安装内容再验。本仓库不含任何商业素材。

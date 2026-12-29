@@ -33,6 +33,8 @@ function run(command, args) {
 function parseArgs(argv) {
     let install;
     let release = false;
+    let map;
+    let frames;
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
         if (arg === "--") continue;
@@ -48,12 +50,31 @@ function parseArgs(argv) {
             install = arg.slice("--path=".length);
             continue;
         }
+        if (arg === "--map") {
+            map = argv[++i];
+            continue;
+        }
+        if (arg.startsWith("--map=")) {
+            map = arg.slice("--map=".length);
+            continue;
+        }
+        if (arg === "--frames") {
+            frames = argv[++i];
+            continue;
+        }
+        if (arg.startsWith("--frames=")) {
+            frames = arg.slice("--frames=".length);
+            continue;
+        }
         fail(`未知参数：${arg}`);
     }
     if (install !== undefined && !install.trim()) {
         fail("`--path` 不能为空。");
     }
-    return { install: install?.trim(), release };
+    if (frames !== undefined && !/^\d+$/.test(frames)) {
+        fail("`--frames` 必须是非负整数。");
+    }
+    return { install: install?.trim(), release, map: map?.trim(), frames };
 }
 
 function isHalfLifeRoot(dir) {
@@ -122,7 +143,7 @@ function discoverHalfLife() {
 }
 
 function main() {
-    const { install: given, release } = parseArgs(process.argv.slice(2));
+    const { install: given, release, map, frames } = parseArgs(process.argv.slice(2));
     const install = given ?? process.env.CS_CONTENT ?? discoverHalfLife();
     if (!install) {
         fail(
@@ -133,7 +154,18 @@ function main() {
         fail(`不是 Half-Life 安装根：${install}`);
     }
     console.log(`pnpm launch：Half-Life 安装根 ${install}`);
-    const cargoArgs = ["run", ...(release ? ["--release"] : []), "-p", "cs-game", "--", "launch", "--path", install];
+    const cargoArgs = [
+        "run",
+        ...(release ? ["--release"] : []),
+        "-p",
+        "cs-game",
+        "--",
+        "launch",
+        "--path",
+        install,
+        ...(map ? ["--map", map] : []),
+        ...(frames !== undefined ? ["--frames", frames] : []),
+    ];
     run("cargo", cargoArgs);
 }
 

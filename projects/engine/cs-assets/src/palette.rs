@@ -30,8 +30,7 @@ pub fn index_to_rgba(index: &[u8], palette: &[u8], width: u32, height: u32) -> V
         let o = (px as usize) * 4;
         if o + 3 < palette.len() {
             out.extend_from_slice(&palette[o..o + 4]);
-        }
-        else {
+        } else {
             out.extend_from_slice(&[255, 0, 255, 255]);
         }
     }

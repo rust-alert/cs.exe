@@ -22,9 +22,7 @@ pub struct InstallLayout {
 
 /// 校验并规范化安装根。
 pub fn resolve_install(root: &Path) -> Result<InstallLayout, AssetError> {
-    let root = root
-        .canonicalize()
-        .map_err(|e| AssetError::io(root, &e))?;
+    let root = root.canonicalize().map_err(|e| AssetError::io(root, &e))?;
     let hl_exe = root.join("hl.exe");
     if !hl_exe.is_file() {
         return Err(AssetError::install(format!(
@@ -47,7 +45,12 @@ pub fn resolve_install(root: &Path) -> Result<InstallLayout, AssetError> {
             palette.display()
         )));
     }
-    Ok(InstallLayout { root, valve, cstrike, palette })
+    Ok(InstallLayout {
+        root,
+        valve,
+        cstrike,
+        palette,
+    })
 }
 
 impl InstallLayout {
@@ -64,7 +67,10 @@ pub fn discover_map(layout: &InstallLayout, name: &str) -> Result<PathBuf, Asset
     if path.is_file() {
         return Ok(path);
     }
-    Err(AssetError::install(format!("找不到地图：{}", path.display())))
+    Err(AssetError::install(format!(
+        "找不到地图：{}",
+        path.display()
+    )))
 }
 
 /// 自动发现本机 Steam / Half-Life 安装；显式路径优先。
@@ -152,8 +158,7 @@ fn decode_reg_output(bytes: &[u8]) -> String {
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&units)
-    }
-    else {
+    } else {
         String::from_utf8_lossy(bytes).into_owned()
     }
 }

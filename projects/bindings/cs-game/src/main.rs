@@ -9,10 +9,15 @@ use std::{
     process::ExitCode,
 };
 
-use cs_assets::{discover_install, load_map, resolve_install, InstallLayout, LoadOptions};
+use cs_assets::{InstallLayout, LoadOptions, discover_install, load_map, resolve_install};
 use cs_runtime::{CsRuntime, KEY_D, KEY_TAB, KEY_W};
 use cs_scene::Scene;
 use cs_types::AssetError;
+
+#[cfg(feature = "dx12")]
+mod launch;
+#[cfg(feature = "dx12")]
+mod present;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -31,6 +36,7 @@ struct Options {
     map: String,
     lenient: bool,
     steps: u32,
+    frames: Option<u32>,
     out: Option<PathBuf>,
 }
 
@@ -42,6 +48,7 @@ impl Default for Options {
             map: "cs_italy".to_string(),
             lenient: false,
             steps: 600,
+            frames: None,
             out: None,
         }
     }
@@ -68,6 +75,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(dead_code)]
 enum Failure {
     Usage(String),
     Asset(String),
@@ -161,7 +169,8 @@ fn command_report(options: &Options) -> Result<(), Failure> {
     for _ in 0..3 {
         let mut rt = CsRuntime::new(scene.spawn_eye).map_err(|e| Failure::Asset(e.to_string()))?;
         schedule_fixture(&mut rt)?;
-        rt.run_fixed_steps(steps).map_err(|e| Failure::Asset(e.to_string()))?;
+        rt.run_fixed_steps(steps)
+            .map_err(|e| Failure::Asset(e.to_string()))?;
         fixed_digests.push(rt.digest());
     }
     let fixed_consistent = fixed_digests.iter().all(|d| d == &fixed_digests[0]);
@@ -170,7 +179,8 @@ fn command_report(options: &Options) -> Result<(), Failure> {
     for hz in [30, 60, 144] {
         let mut rt = CsRuntime::new(scene.spawn_eye).map_err(|e| Failure::Asset(e.to_string()))?;
         schedule_fixture(&mut rt)?;
-        rt.run_display_schedule(hz, 10).map_err(|e| Failure::Asset(e.to_string()))?;
+        rt.run_display_schedule(hz, 10)
+            .map_err(|e| Failure::Asset(e.to_string()))?;
         if rt.steps_committed() != 600 {
             return Err(Failure::Asset(format!(
                 "display refresh {hz} Hz 未恰好提交 600 逻辑步，实际 {}",
@@ -194,41 +204,107 @@ fn command_report(options: &Options) -> Result<(), Failure> {
         json_escape(&display_digests[2])
     );
     if let Some(path) = &options.out {
-        std::fs::write(path, &json).map_err(|e| Failure::Asset(AssetError::io(path, &e).to_string()))?;
+        std::fs::write(path, &json)
+            .map_err(|e| Failure::Asset(AssetError::io(path, &e).to_string()))?;
     }
     println!("{json}");
     Ok(())
 }
 
 fn command_capture(options: &Options) -> Result<(), Failure> {
-    let _ = options;
-    Err(Failure::Usage(
-        "capture 需要 Sparkle 三维 Harness 设备路径；当前构建未启用 GPU 取证，未生成占位图片".to_string(),
-    ))
+    #[cfg(feature = "dx12")]
+    {
+        let layout = discover_install(options.path.as_deref()).map_err(Failure::from)?;
+        let scene = load_scene(&layout, options, true)?;
+        scene.validate_strict()?;
+        let scene3d = present::scene_to_scene3d(
+            &scene,
+            present::DEFAULT_CAPTURE_WIDTH,
+            present::DEFAULT_CAPTURE_HEIGHT,
+        )
+        .map_err(Failure::Asset)?;
+        let captured = present::render_scene(&scene3d).map_err(Failure::Asset)?;
+        let out = options
+            .out
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("counterstrike-capture.png"));
+        let capture_json = present::write_capture(&out, &captured).map_err(Failure::Asset)?;
+        let manifest_path = out.with_extension("capture.json");
+        let manifest = format!(
+            "{{\"command\":\"capture\",\"passed\":true,\"map\":\"{}\",\"scene\":{},\"capture\":{}}}",
+            json_escape(&scene.name),
+            scene.report_json(),
+            capture_json
+        );
+        std::fs::write(&manifest_path, &manifest)
+            .map_err(|e| Failure::Asset(AssetError::io(&manifest_path, &e).to_string()))?;
+        println!("{manifest}");
+        Ok(())
+    }
+    #[cfg(not(feature = "dx12"))]
+    {
+        let _ = options;
+        Err(Failure::Usage(
+            "capture 需要以 dx12 特性构建（cargo build --features dx12）".to_string(),
+        ))
+    }
 }
 
 fn command_launch(options: &Options) -> Result<(), Failure> {
-    let _ = options;
-    Err(Failure::Usage(
-        "桌面呈现尚未接入 Sparkle 公共三维呈现接口；请使用 inspect/validate/report，禁止以无窗口循环冒充 launch"
-            .to_string(),
-    ))
+    #[cfg(feature = "dx12")]
+    {
+        let layout = discover_install(options.path.as_deref()).map_err(Failure::from)?;
+        let scene = load_scene(&layout, options, true)?;
+        scene.validate_strict()?;
+        let summary = launch::run(&scene, options.frames).map_err(Failure::Asset)?;
+        println!("{summary}");
+        Ok(())
+    }
+    #[cfg(not(feature = "dx12"))]
+    {
+        let _ = options;
+        Err(Failure::Usage(
+            "launch 需要以 dx12 特性构建（cargo build --features dx12）".to_string(),
+        ))
+    }
 }
 
 fn schedule_fixture(runtime: &mut CsRuntime) -> Result<(), Failure> {
-    runtime.queue_key(1, KEY_TAB, true).map_err(|e| Failure::Asset(e.to_string()))?;
-    runtime.queue_key(1, KEY_TAB, false).map_err(|e| Failure::Asset(e.to_string()))?;
-    runtime.queue_key(1, KEY_W, true).map_err(|e| Failure::Asset(e.to_string()))?;
-    runtime.queue_key(61, KEY_W, false).map_err(|e| Failure::Asset(e.to_string()))?;
-    runtime.queue_key(61, KEY_D, true).map_err(|e| Failure::Asset(e.to_string()))?;
-    runtime.queue_key(91, KEY_D, false).map_err(|e| Failure::Asset(e.to_string()))?;
-    runtime.queue_pointer(1, 640.0, 360.0).map_err(|e| Failure::Asset(e.to_string()))?;
-    runtime.queue_pointer(30, 680.0, 350.0).map_err(|e| Failure::Asset(e.to_string()))?;
+    runtime
+        .queue_key(1, KEY_TAB, true)
+        .map_err(|e| Failure::Asset(e.to_string()))?;
+    runtime
+        .queue_key(1, KEY_TAB, false)
+        .map_err(|e| Failure::Asset(e.to_string()))?;
+    runtime
+        .queue_key(1, KEY_W, true)
+        .map_err(|e| Failure::Asset(e.to_string()))?;
+    runtime
+        .queue_key(61, KEY_W, false)
+        .map_err(|e| Failure::Asset(e.to_string()))?;
+    runtime
+        .queue_key(61, KEY_D, true)
+        .map_err(|e| Failure::Asset(e.to_string()))?;
+    runtime
+        .queue_key(91, KEY_D, false)
+        .map_err(|e| Failure::Asset(e.to_string()))?;
+    runtime
+        .queue_pointer(1, 640.0, 360.0)
+        .map_err(|e| Failure::Asset(e.to_string()))?;
+    runtime
+        .queue_pointer(30, 680.0, 350.0)
+        .map_err(|e| Failure::Asset(e.to_string()))?;
     Ok(())
 }
 
 fn load_scene(layout: &InstallLayout, options: &Options, strict: bool) -> Result<Scene, Failure> {
-    let map = load_map(layout, &options.map, LoadOptions { strict: strict && !options.lenient })?;
+    let map = load_map(
+        layout,
+        &options.map,
+        LoadOptions {
+            strict: strict && !options.lenient,
+        },
+    )?;
     Ok(Scene::from_map(map))
 }
 
@@ -244,21 +320,24 @@ fn parse_args() -> Result<Options, String> {
     if !first.starts_with('-') {
         options.command = parse_command(first)?;
         index = 1;
-    }
-    else {
+    } else {
         options.command = Command::Launch;
     }
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
-            "doctor" | "inspect" | "validate" | "report" | "capture" | "launch" | "help" if options.command == Command::Launch => {
+            "doctor" | "inspect" | "validate" | "report" | "capture" | "launch" | "help"
+                if options.command == Command::Launch =>
+            {
                 options.command = parse_command(arg)?;
             }
             "--help" | "-h" => options.command = Command::Help,
             "--lenient" => options.lenient = true,
             "--path" | "-p" => {
                 index += 1;
-                let value = args.get(index).ok_or_else(|| "`--path` 后缺少路径".to_string())?;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "`--path` 后缺少路径".to_string())?;
                 if value.trim().is_empty() {
                     return Err("`--path` 不能为空".to_string());
                 }
@@ -266,7 +345,9 @@ fn parse_args() -> Result<Options, String> {
             }
             "--map" => {
                 index += 1;
-                let value = args.get(index).ok_or_else(|| "`--map` 后缺少地图名".to_string())?;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "`--map` 后缺少地图名".to_string())?;
                 if value.trim().is_empty() {
                     return Err("`--map` 不能为空".to_string());
                 }
@@ -274,32 +355,49 @@ fn parse_args() -> Result<Options, String> {
             }
             "--steps" => {
                 index += 1;
-                let value = args.get(index).ok_or_else(|| "`--steps` 后缺少步数".to_string())?;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "`--steps` 后缺少步数".to_string())?;
                 options.steps = value
                     .parse::<u32>()
                     .map_err(|_| format!("无效步数：{value}"))?;
             }
+            "--frames" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "`--frames` 后缺少帧数".to_string())?;
+                options.frames = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| format!("无效帧数：{value}"))?,
+                );
+            }
             "--out" => {
                 index += 1;
-                let value = args.get(index).ok_or_else(|| "`--out` 后缺少路径".to_string())?;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "`--out` 后缺少路径".to_string())?;
                 options.out = Some(PathBuf::from(value));
             }
             other => {
                 if let Some(value) = other.strip_prefix("--path=") {
                     options.path = Some(PathBuf::from(value));
-                }
-                else if let Some(value) = other.strip_prefix("--map=") {
+                } else if let Some(value) = other.strip_prefix("--map=") {
                     options.map = value.to_string();
-                }
-                else if let Some(value) = other.strip_prefix("--steps=") {
+                } else if let Some(value) = other.strip_prefix("--steps=") {
                     options.steps = value
                         .parse::<u32>()
                         .map_err(|_| format!("无效步数：{value}"))?;
-                }
-                else if let Some(value) = other.strip_prefix("--out=") {
+                } else if let Some(value) = other.strip_prefix("--frames=") {
+                    options.frames = Some(
+                        value
+                            .parse::<u32>()
+                            .map_err(|_| format!("无效帧数：{value}"))?,
+                    );
+                } else if let Some(value) = other.strip_prefix("--out=") {
                     options.out = Some(PathBuf::from(value));
-                }
-                else {
+                } else {
                     return Err(format!("未知参数：{other}"));
                 }
             }
@@ -331,7 +429,7 @@ fn print_help() {
          counterstrike validate [--path <Half-Life>] [--map <name>]\n  \
          counterstrike report   [--path <Half-Life>] [--map <name>] [--steps <n>] [--out <file>]\n  \
          counterstrike capture  [--path <Half-Life>] [--map <name>] [--out <file>]\n  \
-         counterstrike launch   [--path <Half-Life>] [--map <name>]\n\n\
+         counterstrike launch   [--path <Half-Life>] [--map <name>] [--frames <n>]\n\n\
          半条命安装根必须包含 hl.exe、cstrike/ 与 valve/gfx/palette.lmp。"
     );
 }

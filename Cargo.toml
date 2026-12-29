@@ -5,6 +5,7 @@ members = [
     "projects/engine/cs-assets",
     "projects/engine/cs-scene",
     "projects/engine/cs-runtime",
+    "projects/acceptance/cs-acceptance",
     "projects/bindings/cs-game",
 ]
 default-members = [
@@ -29,7 +30,8 @@ cs-runtime = { path = "projects/engine/cs-runtime" }
 sparkle-types = { git = "https://github.com/oovm/boost.rs.git", rev = "e47a966bc974b3c4bf432149b89cf0ed7d2467e9", package = "sparkle-types" }
 sparkle-ecs = { git = "https://github.com/oovm/boost.rs.git", rev = "e47a966bc974b3c4bf432149b89cf0ed7d2467e9", package = "sparkle-ecs" }
 sparkle-runtime = { git = "https://github.com/oovm/boost.rs.git", rev = "e47a966bc974b3c4bf432149b89cf0ed7d2467e9", package = "sparkle-runtime" }
-sparkle-harness = { git = "https://github.com/oovm/boost.rs.git", rev = "e47a966bc974b3c4bf432149b89cf0ed7d2467e9", package = "sparkle-harness" }
+sparkle-harness = { git = "https://github.com/oovm/boost.rs.git", rev = "e47a966bc974b3c4bf432149b89cf0ed7d2467e9", package = "sparkle-harness", default-features = false }
+data-binary-png = { git = "https://github.com/oovm/boost.rs.git", rev = "e47a966bc974b3c4bf432149b89cf0ed7d2467e9", package = "data-binary-png" }
 
 [profile.release]
 opt-level = 3

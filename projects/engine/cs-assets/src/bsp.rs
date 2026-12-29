@@ -13,7 +13,7 @@ use cs_types::{Aabb, AssetError, AssetIssue, AssetReport, MeshVertex, TextureKin
 
 use crate::{
     install::resolve_install,
-    wad::{load_named_wads, WadBundle},
+    wad::{WadBundle, load_named_wads},
 };
 
 const UNIT_SCALE: f32 = 0.0254;
@@ -36,6 +36,8 @@ impl Default for LoadOptions {
 pub struct LoadedMap {
     pub name: String,
     pub spawn_eye: Vec3,
+    /// 产品坐标系下的出生朝向（弧度，yaw=0 朝 +Z），由 BSP 实体 `angles` 转换。
+    pub spawn_yaw_rad: f32,
     pub bounds: Aabb,
     pub textures: Vec<MapTexture>,
     pub meshes: Vec<MapMesh>,
@@ -110,7 +112,9 @@ pub fn load_bsp(
     }
     let version = i32::from_le_bytes(data[0..4].try_into().unwrap());
     if version != 30 {
-        return Err(AssetError::format(format!("仅支持 BSP v30，当前 v{version}")));
+        return Err(AssetError::format(format!(
+            "仅支持 BSP v30，当前 v{version}"
+        )));
     }
 
     let lumps = parse_lumps(&data)?;
@@ -118,8 +122,7 @@ pub fn load_bsp(
     if let Ok(layout) = resolve_install(install_root_from_map(path)) {
         let wad_names = parse_entity_wads(&entities);
         load_named_wads(wads, &layout, &wad_names, palette)?;
-    }
-    else if !parse_entity_wads(&entities).is_empty() {
+    } else if !parse_entity_wads(&entities).is_empty() {
         wads.push_failure("无法从地图路径推导 Half-Life 安装根，未加载 entity 声明的额外 WAD");
     }
 
@@ -140,12 +143,13 @@ pub fn load_bsp(
                 (m.mins[1] + m.maxs[1]) * 0.5,
                 m.maxs[2] + 64.0,
             ]
-        }
-        else {
+        } else {
             [0.0, 0.0, 128.0]
         }
     });
     let spawn_eye = gs_to_vec(spawn_gs).add(Vec3::new(0.0, 1.6, 0.0));
+    // GoldSrc yaw=0 朝 +X；产品坐标把 GoldSrc +Y 映射到 -Z，因此产品 yaw = GoldSrc yaw + 90°。
+    let spawn_yaw_rad = (parse_spawn_yaw_deg(&entities) + 90.0).to_radians();
 
     let mut report = AssetReport {
         source_faces: faces.len(),
@@ -167,42 +171,66 @@ pub fn load_bsp(
     for (face_index, face) in faces.iter().enumerate() {
         if face.numedges < 3 || face.numedges as usize > 4096 {
             report.invalid_references += 1;
-            report.issues.push(issue(face_index, "degenerate_face", "面少于 3 条边或边数异常"));
+            report.issues.push(issue(
+                face_index,
+                "degenerate_face",
+                "面少于 3 条边或边数异常",
+            ));
             continue;
         }
         let Some(ti) = texinfos.get(face.texinfo as usize) else {
             report.invalid_references += 1;
-            report.issues.push(issue(face_index, "invalid_texinfo", "texinfo 下标越界"));
+            report
+                .issues
+                .push(issue(face_index, "invalid_texinfo", "texinfo 下标越界"));
             continue;
         };
         let Some(plane) = planes.get(face.planenum as usize) else {
             report.invalid_references += 1;
-            report.issues.push(issue(face_index, "invalid_plane", "plane 下标越界"));
+            report
+                .issues
+                .push(issue(face_index, "invalid_plane", "plane 下标越界"));
             continue;
         };
         if ti.miptex < 0 {
             report.excluded_faces += 1;
-            report.issues.push(issue(face_index, "no_texture", "面没有贴图索引"));
+            report
+                .issues
+                .push(issue(face_index, "no_texture", "面没有贴图索引"));
             continue;
         }
         let Some(tex_name) = tex_names.get(ti.miptex as usize).cloned() else {
             report.invalid_references += 1;
-            report.issues.push(issue(face_index, "invalid_miptex", "miptex 下标越界"));
+            report
+                .issues
+                .push(issue(face_index, "invalid_miptex", "miptex 下标越界"));
             continue;
         };
         if tex_name.is_empty() || is_tool_texture(&tex_name) {
             report.excluded_faces += 1;
-            report.issues.push(issue(face_index, "excluded_texture", format!("工具/不可见纹理 {tex_name}")));
+            report.issues.push(issue(
+                face_index,
+                "excluded_texture",
+                format!("工具/不可见纹理 {tex_name}"),
+            ));
             continue;
         }
         if tex_name.starts_with('*') {
             report.unsupported_features += 1;
-            report.issues.push(issue(face_index, "liquid_texture", format!("液体纹理 {tex_name} 尚未接入")));
+            report.issues.push(issue(
+                face_index,
+                "liquid_texture",
+                format!("液体纹理 {tex_name} 尚未接入"),
+            ));
             continue;
         }
         let Some(wad_tex) = wads.get(&tex_name).cloned() else {
             report.missing_resources += 1;
-            report.issues.push(issue(face_index, "missing_wad_texture", format!("WAD 缺少纹理 {tex_name}")));
+            report.issues.push(issue(
+                face_index,
+                "missing_wad_texture",
+                format!("WAD 缺少纹理 {tex_name}"),
+            ));
             continue;
         };
 
@@ -218,13 +246,17 @@ pub fn load_bsp(
             Ok(v) => v,
             Err(message) => {
                 report.invalid_references += 1;
-                report.issues.push(issue(face_index, "invalid_face_reference", message));
+                report
+                    .issues
+                    .push(issue(face_index, "invalid_face_reference", message));
                 continue;
             }
         };
         if face_vertices.len() < 3 {
             report.invalid_references += 1;
-            report.issues.push(issue(face_index, "degenerate_face", "有效顶点少于 3"));
+            report
+                .issues
+                .push(issue(face_index, "degenerate_face", "有效顶点少于 3"));
             continue;
         }
 
@@ -268,7 +300,10 @@ pub fn load_bsp(
                 buckets[tex_i].push(MeshVertex {
                     position: v.pos.to_array(),
                     normal: normal.to_array(),
-                    uv: [v.coord.s / wad_tex.width.max(1) as f32, 1.0 - v.coord.t / wad_tex.height.max(1) as f32],
+                    uv: [
+                        v.coord.s / wad_tex.width.max(1) as f32,
+                        1.0 - v.coord.t / wad_tex.height.max(1) as f32,
+                    ],
                     lightmap_uv: v.lightmap_uv,
                     color: v.light_color,
                 });
@@ -302,8 +337,14 @@ pub fn load_bsp(
     }
     report.renderable_meshes = meshes.len();
 
-    let bounds = bounds.unwrap_or_else(|| Aabb::from_min_max(Vec3::new(-8.0, 0.0, -8.0), Vec3::new(8.0, 4.0, 8.0)));
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("map").to_string();
+    let bounds = bounds.unwrap_or_else(|| {
+        Aabb::from_min_max(Vec3::new(-8.0, 0.0, -8.0), Vec3::new(8.0, 4.0, 8.0))
+    });
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("map")
+        .to_string();
 
     if options.strict && !report.is_strictly_valid() {
         return Err(AssetError::strict(format!(
@@ -322,6 +363,7 @@ pub fn load_bsp(
     Ok(LoadedMap {
         name: stem,
         spawn_eye,
+        spawn_yaw_rad,
         bounds,
         textures: map_textures,
         meshes,
@@ -395,12 +437,27 @@ fn sample_face_light(
     _tex: &crate::wad::WadTexture,
 ) -> LightSample {
     if face.lightofs < 0 || face.styles[0] == 255 || lighting.is_empty() || verts.len() < 3 {
-        return LightSample { fullbright: true, bounds: None };
+        return LightSample {
+            fullbright: true,
+            bounds: None,
+        };
     }
-    let min_s_px = verts.iter().map(|v| v.coord.s).fold(f32::INFINITY, f32::min);
-    let max_s_px = verts.iter().map(|v| v.coord.s).fold(f32::NEG_INFINITY, f32::max);
-    let min_t_px = verts.iter().map(|v| v.coord.t).fold(f32::INFINITY, f32::min);
-    let max_t_px = verts.iter().map(|v| v.coord.t).fold(f32::NEG_INFINITY, f32::max);
+    let min_s_px = verts
+        .iter()
+        .map(|v| v.coord.s)
+        .fold(f32::INFINITY, f32::min);
+    let max_s_px = verts
+        .iter()
+        .map(|v| v.coord.s)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let min_t_px = verts
+        .iter()
+        .map(|v| v.coord.t)
+        .fold(f32::INFINITY, f32::min);
+    let max_t_px = verts
+        .iter()
+        .map(|v| v.coord.t)
+        .fold(f32::NEG_INFINITY, f32::max);
     let min_s = (min_s_px / 16.0).floor() as i32;
     let max_s = (max_s_px / 16.0).ceil() as i32;
     let min_t = (min_t_px / 16.0).floor() as i32;
@@ -408,15 +465,32 @@ fn sample_face_light(
     let width = max_s - min_s + 1;
     let height = max_t - min_t + 1;
     if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
-        return LightSample { fullbright: true, bounds: None };
+        return LightSample {
+            fullbright: true,
+            bounds: None,
+        };
     }
     let bytes = (width as usize) * (height as usize) * 3;
     let start = face.lightofs as usize;
-    if start.checked_add(bytes).is_none_or(|end| end > lighting.len()) {
-        return LightSample { fullbright: true, bounds: None };
+    if start
+        .checked_add(bytes)
+        .is_none_or(|end| end > lighting.len())
+    {
+        return LightSample {
+            fullbright: true,
+            bounds: None,
+        };
     }
-    let bounds = LightBounds { min_s, min_t, width, height };
-    LightSample { fullbright: false, bounds: Some(bounds) }
+    let bounds = LightBounds {
+        min_s,
+        min_t,
+        width,
+        height,
+    };
+    LightSample {
+        fullbright: false,
+        bounds: Some(bounds),
+    }
 }
 
 fn sample_vertex_light(
@@ -510,13 +584,20 @@ fn parse_lumps(data: &[u8]) -> Result<[Lump; 15], AssetError> {
         if ofs < 0 || len < 0 {
             return Err(AssetError::format("BSP lump 偏移或长度为负"));
         }
-        lumps[i] = Lump { ofs: ofs as usize, len: len as usize };
+        lumps[i] = Lump {
+            ofs: ofs as usize,
+            len: len as usize,
+        };
     }
     Ok(lumps)
 }
 
 fn lump_bytes<'a>(data: &'a [u8], lump: Lump) -> Result<&'a [u8], AssetError> {
-    if lump.ofs.checked_add(lump.len).is_none_or(|end| end > data.len()) {
+    if lump
+        .ofs
+        .checked_add(lump.len)
+        .is_none_or(|end| end > data.len())
+    {
         return Err(AssetError::format("BSP lump 越界"));
     }
     Ok(&data[lump.ofs..lump.ofs + lump.len])
@@ -722,7 +803,10 @@ fn parse_spawn_origin(entities: &str) -> Option<[f32; 3]> {
         for line in block.lines() {
             if line.contains("\"origin\"") {
                 if let Some(v) = entity_value(line) {
-                    let parts: Vec<f32> = v.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                    let parts: Vec<f32> = v
+                        .split_whitespace()
+                        .filter_map(|s| s.parse().ok())
+                        .collect();
                     if parts.len() >= 3 {
                         return Some([parts[0], parts[1], parts[2]]);
                     }
@@ -731,6 +815,29 @@ fn parse_spawn_origin(entities: &str) -> Option<[f32; 3]> {
         }
     }
     None
+}
+
+fn parse_spawn_yaw_deg(entities: &str) -> f32 {
+    for block in entities.split('{') {
+        if !block.contains("info_player_start") && !block.contains("info_player_deathmatch") {
+            continue;
+        }
+        for line in block.lines() {
+            if line.contains("\"angles\"") {
+                if let Some(v) = entity_value(line) {
+                    let parts: Vec<f32> = v
+                        .split_whitespace()
+                        .filter_map(|s| s.parse().ok())
+                        .collect();
+                    if parts.len() >= 2 {
+                        return parts[1];
+                    }
+                }
+            }
+        }
+        return 0.0;
+    }
+    0.0
 }
 
 fn entity_value(line: &str) -> Option<String> {
@@ -752,6 +859,96 @@ pub use crate::palette as palette_access;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn push_f32(buf: &mut Vec<u8>, v: f32) {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn build_minimal_bsp() -> Vec<u8> {
+        let mut lumps: Vec<Vec<u8>> = vec![Vec::new(); 15];
+
+        lumps[0] = b"{ \"classname\" \"info_player_start\" \"origin\" \"16 16 16\" }\0".to_vec();
+
+        let mut planes = Vec::new();
+        push_f32(&mut planes, 0.0);
+        push_f32(&mut planes, 0.0);
+        push_f32(&mut planes, 1.0);
+        push_f32(&mut planes, 0.0);
+        planes.extend_from_slice(&0i32.to_le_bytes());
+        lumps[1] = planes;
+
+        let mut textures = Vec::new();
+        textures.extend_from_slice(&1i32.to_le_bytes());
+        textures.extend_from_slice(&8i32.to_le_bytes());
+        let mut miptex = vec![0u8; 40];
+        miptex[..7].copy_from_slice(b"missing");
+        textures.extend_from_slice(&miptex);
+        lumps[2] = textures;
+
+        let mut vertices = Vec::new();
+        for p in [[0.0f32, 0.0, 0.0], [32.0, 0.0, 0.0], [0.0, 0.0, 32.0]] {
+            for v in p {
+                push_f32(&mut vertices, v);
+            }
+        }
+        lumps[3] = vertices;
+
+        let mut texinfos = Vec::new();
+        for v in [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            push_f32(&mut texinfos, v);
+        }
+        texinfos.extend_from_slice(&0i32.to_le_bytes());
+        texinfos.extend_from_slice(&0i32.to_le_bytes());
+        lumps[6] = texinfos;
+
+        let mut face = Vec::new();
+        face.extend_from_slice(&0u16.to_le_bytes());
+        face.extend_from_slice(&0i16.to_le_bytes());
+        face.extend_from_slice(&0i32.to_le_bytes());
+        face.extend_from_slice(&3i16.to_le_bytes());
+        face.extend_from_slice(&0i16.to_le_bytes());
+        face.extend_from_slice(&[0, 255, 255, 255]);
+        face.extend_from_slice(&(-1i32).to_le_bytes());
+        lumps[7] = face;
+
+        let mut edges = Vec::new();
+        for e in [[0u16, 0u16], [0, 1], [1, 2], [2, 0]] {
+            edges.extend_from_slice(&e[0].to_le_bytes());
+            edges.extend_from_slice(&e[1].to_le_bytes());
+        }
+        lumps[12] = edges;
+
+        let mut surfedges = Vec::new();
+        for se in [1i32, 2, 3] {
+            surfedges.extend_from_slice(&se.to_le_bytes());
+        }
+        lumps[13] = surfedges;
+
+        let mut models = vec![0u8; 48];
+        for (i, v) in [0.0f32, 0.0, 0.0, 32.0, 32.0, 32.0].iter().enumerate() {
+            models[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        lumps[14] = models;
+
+        let header_len = 4 + 15 * 8;
+        let mut out = vec![0u8; header_len];
+        out[0..4].copy_from_slice(&30i32.to_le_bytes());
+        for (i, lump) in lumps.iter().enumerate() {
+            let ofs = out.len() as i32;
+            let len = lump.len() as i32;
+            out[4 + i * 8..4 + i * 8 + 4].copy_from_slice(&ofs.to_le_bytes());
+            out[4 + i * 8 + 4..4 + i * 8 + 8].copy_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(lump);
+        }
+        out
+    }
+
+    fn temp_bsp_path(name: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("cs-assets-{}-{name}.bsp", std::process::id()));
+        std::fs::write(&path, build_minimal_bsp()).unwrap();
+        path
+    }
 
     #[test]
     fn uv_is_not_wrapped_at_vertices() {
@@ -780,11 +977,115 @@ mod tests {
             styles: [0, 255, 255, 255],
             lightofs: -1,
         };
-        let verts = collect_face_vertices(face, ti, [0.0, 0.0, 1.0, 0.0], &tex, &verts_gs, &edges, &surfedges).unwrap();
+        let verts = collect_face_vertices(
+            face,
+            ti,
+            [0.0, 0.0, 1.0, 0.0],
+            &tex,
+            &verts_gs,
+            &edges,
+            &surfedges,
+        )
+        .unwrap();
         let light = sample_face_light(face, &[], &verts, &tex);
         assert!(light.fullbright);
         // Raw UVs: s goes 0..1024 and width is 32, so u is 32 (not wrapped back to 0).
         assert!((verts[1].coord.s / tex.width as f32 - 32.0).abs() < 1e-6);
         assert_eq!(verts[0].light_color, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn missing_texture_is_reported_and_strict_mode_rejects_it() {
+        let path = temp_bsp_path("missing");
+        let mut wads = WadBundle::default();
+        let map = load_bsp(&path, &mut wads, &[], LoadOptions { strict: false }).unwrap();
+        assert_eq!(map.report.source_faces, 1);
+        assert_eq!(map.report.missing_resources, 1);
+        assert_eq!(map.report.unclassified_faces(), 0);
+        assert_eq!(map.report.renderable_meshes, 0);
+        assert!(!map.report.is_strictly_valid());
+        let strict = load_bsp(&path, &mut wads, &[], LoadOptions { strict: true });
+        assert!(matches!(strict, Err(AssetError::Strict(_))));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn g02_face_normal_respects_plane_and_side_flip() {
+        let front = face_normal([0.0, 0.0, 1.0, 0.0], false);
+        let back = face_normal([0.0, 0.0, 1.0, 0.0], true);
+        // GoldSrc 平面法线 (x, y, z) 映射到产品坐标 (x, z, -y)。
+        assert_eq!(front.to_array(), [0.0, 1.0, 0.0], "front normal {front:?}");
+        assert_eq!(back.to_array(), [0.0, -1.0, 0.0], "back normal {back:?}");
+        assert_ne!(
+            front, back,
+            "failure counterexample: a back face must not share front normal"
+        );
+    }
+
+    #[test]
+    fn g06_lightmap_samples_distinct_texels_and_not_fullbright() {
+        let face = Face {
+            planenum: 0,
+            side: 0,
+            firstedge: 0,
+            numedges: 3,
+            texinfo: 0,
+            styles: [0, 255, 255, 255],
+            lightofs: 0,
+        };
+        let verts = vec![
+            CollectedVertex {
+                pos: Vec3::ZERO,
+                coord: TexCoordPx { s: 0.0, t: 0.0 },
+                lightmap_uv: [0.5, 0.5],
+                light_color: [1.0; 3],
+            },
+            CollectedVertex {
+                pos: Vec3::ZERO,
+                coord: TexCoordPx { s: 16.0, t: 0.0 },
+                lightmap_uv: [0.5, 0.5],
+                light_color: [1.0; 3],
+            },
+            CollectedVertex {
+                pos: Vec3::ZERO,
+                coord: TexCoordPx { s: 0.0, t: 0.0 },
+                lightmap_uv: [0.5, 0.5],
+                light_color: [1.0; 3],
+            },
+        ];
+        let lighting = [255u8, 0, 0, 0, 255, 0];
+        let tex = crate::wad::WadTexture {
+            name: "lit".to_string(),
+            width: 16,
+            height: 16,
+            rgba: Vec::new(),
+            kind: TextureKind::Opaque,
+            source_wad: PathBuf::from("test.wad"),
+        };
+        let light = sample_face_light(face, &lighting, &verts, &tex);
+        assert!(
+            !light.fullbright,
+            "valid lightmap must not fall back to fullbright"
+        );
+        let (uv0, c0) = sample_vertex_light(&verts[0], &light, face, &lighting);
+        let (uv1, c1) = sample_vertex_light(&verts[1], &light, face, &lighting);
+        assert_eq!(c0, [1.0, 0.0, 0.0]);
+        assert_eq!(c1, [0.0, 1.0, 0.0]);
+        assert_ne!(
+            c0, c1,
+            "failure counterexample: distinct light texels must differ"
+        );
+        assert!(uv0[0] > 0.0 && uv1[0] > 0.0 && uv1[1] == 0.5);
+    }
+
+    #[test]
+    fn strict_empty_scene_cannot_report_renderable_success() {
+        let path = temp_bsp_path("empty");
+        let mut wads = WadBundle::default();
+        let map = load_bsp(&path, &mut wads, &[], LoadOptions { strict: false }).unwrap();
+        assert_eq!(map.report.renderable_meshes, 0);
+        assert_eq!(map.report.unclassified_faces(), 0);
+        assert!(!map.report.is_strictly_valid());
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -1,0 +1,19 @@
+[package]
+name = "cs-acceptance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+dx12 = ["sparkle-harness/dx12"]
+
+[dependencies]
+cs-types = { workspace = true }
+cs-assets = { workspace = true }
+cs-scene = { workspace = true }
+cs-runtime = { workspace = true }
+sparkle-harness = { workspace = true, default-features = false }
+sparkle-runtime = { workspace = true }
+data-binary-png = { workspace = true }

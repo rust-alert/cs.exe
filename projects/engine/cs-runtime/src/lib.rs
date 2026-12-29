@@ -62,7 +62,12 @@ impl CsState {
 
     pub fn forward(&self) -> Vec3 {
         let cp = self.pitch_rad.cos();
-        Vec3::new(cp * self.yaw_rad.sin(), self.pitch_rad.sin(), cp * self.yaw_rad.cos()).normalized()
+        Vec3::new(
+            cp * self.yaw_rad.sin(),
+            self.pitch_rad.sin(),
+            cp * self.yaw_rad.cos(),
+        )
+        .normalized()
     }
 
     pub fn right(&self) -> Vec3 {
@@ -127,7 +132,11 @@ impl CsState {
             if input.held.contains(&KEY_DOWN) {
                 self.pitch_rad = (self.pitch_rad - 0.025).clamp(-1.5, 1.5);
             }
-            let speed = if input.held.contains(&KEY_LSHIFT) { 12.0 } else { 4.5 };
+            let speed = if input.held.contains(&KEY_LSHIFT) {
+                12.0
+            } else {
+                4.5
+            };
             let mut wish = Vec3::ZERO;
             if input.held.contains(&KEY_W) {
                 wish = wish.add(self.forward());
@@ -165,10 +174,18 @@ pub struct CsRuntime {
 
 impl CsRuntime {
     pub fn new(spawn_eye: Vec3) -> Result<Self, RuntimeError> {
-        let mut runtime = Runtime::with_clock(60, 8).map_err(RuntimeError::Clock)?;
-        runtime.world_mut().resources.insert(CsState::new(spawn_eye));
-        runtime.add_system_fn("cs.authority", |world: &mut World| advance_authority(world));
-        Ok(Self { runtime })
+        Self::new_with_yaw(spawn_eye, 0.0)
+    }
+
+    /// 以地图出生朝向创建运行时；初始朝向仍由 `CsState.yaw_rad` 唯一保存。
+    pub fn new_with_yaw(spawn_eye: Vec3, spawn_yaw_rad: f32) -> Result<Self, RuntimeError> {
+        Ok(Self {
+            runtime: build_runtime_with_yaw(spawn_eye, spawn_yaw_rad)?,
+        })
+    }
+
+    pub fn from_runtime(runtime: Runtime) -> Self {
+        Self { runtime }
     }
 
     pub fn runtime(&self) -> &Runtime {
@@ -187,7 +204,12 @@ impl CsRuntime {
         self.runtime.push_input_at_step(step, kind)
     }
 
-    pub fn queue_key(&mut self, step: u64, code: KeyCode, pressed: bool) -> Result<u64, RuntimeError> {
+    pub fn queue_key(
+        &mut self,
+        step: u64,
+        code: KeyCode,
+        pressed: bool,
+    ) -> Result<u64, RuntimeError> {
         self.queue_input(step, InputEventKind::Key { code, pressed })
     }
 
@@ -219,11 +241,17 @@ impl CsRuntime {
     }
 
     pub fn digest(&self) -> String {
-        self.state().map(CsState::digest).unwrap_or_else(|| "missing-state".to_string())
+        self.state()
+            .map(CsState::digest)
+            .unwrap_or_else(|| "missing-state".to_string())
     }
 
     /// 以指定显示刷新率组织视觉帧，覆盖 10 秒逻辑时间。
-    pub fn run_display_schedule(&mut self, display_hz: u32, seconds: u32) -> Result<(), RuntimeError> {
+    pub fn run_display_schedule(
+        &mut self,
+        display_hz: u32,
+        seconds: u32,
+    ) -> Result<(), RuntimeError> {
         let frames = display_hz * seconds;
         let mut previous_target = 0u64;
         for i in 1..=frames {
@@ -237,26 +265,58 @@ impl CsRuntime {
 
     /// 将相机快照写成稳定的一行报告。
     pub fn snapshot_json(&self) -> String {
-        let Some(s) = self.state() else { return "null".to_string() };
+        let Some(s) = self.state() else {
+            return "null".to_string();
+        };
         let mut out = String::new();
         let _ = write!(
             out,
             "{{\"eye\":[{:.6},{:.6},{:.6}],\"yaw\":{:.6},\"pitch\":{:.6},\"grab\":{},\"exit\":{},\"steps\":{}}}",
-            s.eye[0], s.eye[1], s.eye[2], s.yaw_rad, s.pitch_rad, s.grab, s.exit_requested, s.processed_steps
+            s.eye[0],
+            s.eye[1],
+            s.eye[2],
+            s.yaw_rad,
+            s.pitch_rad,
+            s.grab,
+            s.exit_requested,
+            s.processed_steps
         );
         out
     }
 }
 
+/// 构造供桌面宿主或 Sparkle Harness 使用的权威 Runtime。
+pub fn build_runtime(spawn_eye: Vec3) -> Result<Runtime, RuntimeError> {
+    build_runtime_with_yaw(spawn_eye, 0.0)
+}
+
+pub fn build_runtime_with_yaw(
+    spawn_eye: Vec3,
+    spawn_yaw_rad: f32,
+) -> Result<Runtime, RuntimeError> {
+    let mut runtime = Runtime::with_clock(60, 8).map_err(RuntimeError::Clock)?;
+    let mut state = CsState::new(spawn_eye);
+    state.yaw_rad = spawn_yaw_rad;
+    runtime.world_mut().resources.insert(state);
+    runtime.add_system_fn("cs.authority", |world: &mut World| advance_authority(world));
+    Ok(runtime)
+}
+
 fn advance_authority(world: &mut World) {
-    let input = world.resources.get::<InputSnapshot>().cloned().unwrap_or_default();
+    let input = world
+        .resources
+        .get::<InputSnapshot>()
+        .cloned()
+        .unwrap_or_default();
     let step = world
         .resources
         .get::<StepContext>()
         .map(|ctx| ctx.step)
         .unwrap_or(0);
     let exit = {
-        let Some(state) = world.resources.get_mut::<CsState>() else { return };
+        let Some(state) = world.resources.get_mut::<CsState>() else {
+            return;
+        };
         state.advance(&input, step);
         state.exit_requested
     };

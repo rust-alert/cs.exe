@@ -12,9 +12,15 @@ description = "CounterStrike product CLI and host boundary"
 name = "counterstrike"
 path = "src/main.rs"
 
+[features]
+default = ["dx12"]
+dx12 = ["sparkle-harness/dx12"]
+
 [dependencies]
 cs-types = { workspace = true }
 cs-assets = { workspace = true }
 cs-scene = { workspace = true }
 cs-runtime = { workspace = true }
 sparkle-runtime = { workspace = true }
+sparkle-harness = { workspace = true, default-features = false }
+data-binary-png = { workspace = true }
