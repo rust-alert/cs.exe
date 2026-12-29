@@ -7,11 +7,11 @@
 | 层级 | 结论 | 实测证据 |
 |---|---|---|
 | L0 源码恢复 | 通过 | 独立仓库 `E:\spark 花火引擎\CounterStrike`，分支 `dev`，无 `origin`；初始恢复提交 `6b34409`，本阶段改动随后提交。旧 Terraria 工作树保全在 `CounterStrike.terraria-legacy-795d0ec`（HEAD `795d0ec`），未作为依赖来源。 |
-| L1 构建 | 通过 | `cargo metadata --frozen --format-version 1 --offline`、`cargo build --workspace --locked --offline` 均退出 0；workspace 6 个成员；所有 Sparkle 依赖固定到单一 Boost 修订 `1655d3775a9729944f4a9cf8afdbe783a4124dfc`；源码中 `SparkEngine`/`terraria` 残留为 0；`node --check scripts/launch.mjs`、`counterstrike.mjs` 退出 0。 |
+| L1 构建 | 通过 | `cargo metadata --frozen --format-version 1 --offline`、`cargo build --workspace --locked --offline` 均退出 0；workspace 6 个成员；所有 Sparkle 依赖固定到单一 Boost 修订 `2b9c690cce8a3644ee9d257b1e7ed916babd4750`；源码中 `SparkEngine`/`terraria` 残留为 0；`node --check scripts/launch.mjs`、`counterstrike.mjs` 退出 0。 |
 | L2 运行时 | 通过 | `report --steps 600` 返回 `passed=true`：连续三次固定步摘要一致，30/60/144 Hz 显示组织下 600 步摘要一致，均为 `eye=[-21.5442,-3.4289,51.8306] yaw=0.08800 pitch=0.02200 grab=true exit=false captures=1 steps=600`。权威状态由 `cs-runtime` 的 Sparkle Runtime 固定步推进，桌面与验收共用同一 Runtime。 |
 | L3 场景 | 通过 | 真实 `cs_italy`：`source_faces=8528`、`accepted_faces=7839`、`excluded_faces=689`、`missing_resources=0`、`unsupported_features=0`、`invalid_references=0`、`renderable_meshes=87`、`unclassified_faces=0`；严格 `validate` 通过。G01–G10 与资源生命周期测试通过；WAD3 改为读取每纹理内嵌调色板，修复全场景纹理彩噪。 |
-| L4 图形 | 通过 | 真实 DX12：`hardware-backend-dx12`、`AMD Radeon 780M Graphics`。`capture cs_italy` 输出 1280×720 颜色图、对象 ID 图、深度图与 `cs_italy.capture.json`：`draw_calls=87`、`triangles=21038`、`visible_pixels=920366`、`identified_pixels=783463`。CS-H01–H15 渲染/拒绝用例与 H16–H18 生命周期用例通过；每例证据目录含 input、scene-report、resource-report、gpu-evidence、state-trajectory、expected、diff-report、actual.png、object-id.png、depth.png 与 harness `frame-0001.png`。 |
-| L5 产品 | 通过 | `doctor`/`validate`/`report`/`capture`/`launch` 正式命令均退出 0；`pnpm launch -- --frames 5` 在自动发现安装下连续运行三次均退出 0，且每次推进 5 步、窗口创建成功。运行中由外部进程读到窗口 `CounterStrike — cs_italy`，截图 `cs-evidence\launch-window.png` 显示真实街巷与建筑。错误路径：不完整安装退出 1，未知参数退出 2。 |
+| L4 图形 | 通过 | 真实 DX12：`hardware-backend-dx12`、`AMD Radeon 780M Graphics`。`capture cs_italy` 输出 1280×720 颜色图、对象 ID 图、深度图与 `cs_italy.capture.json`：`draw_calls=87`、`triangles=21038`、`visible_pixels=920374`、`identified_pixels=783463`。CS-H01–H15 渲染/拒绝用例与 H16–H18 生命周期用例通过；每例证据目录含 input、scene-report、resource-report、gpu-evidence、state-trajectory、expected、diff-report、actual.png、object-id.png、depth.png 与 harness `frame-0001.png`。 |
+| L5 产品 | 通过 | `doctor`/`validate`/`report`/`capture`/`launch` 正式命令均退出 0；`pnpm launch -- --frames 5` 在自动发现安装下退出 0，窗口创建成功、`present_mode="dxgi-swapchain"`、`presented_frames=2`、`rendered_frames=1`，推进 5 步；相机变化与窗口重绘均重新渲染并通过 DXGI flip-model 交换链 `Present`，不再调用 GDI `StretchDIBits`。错误路径：不完整安装退出 1，未知参数退出 2。 |
 
 ## 测试与命令
 
@@ -24,5 +24,5 @@
 - Boost `1655d3775` 为正式三维场景增加逐像素 Lightmap：`Scene3dGeometry.lightmap_uvs` 第二套 UV、`Scene3dMaterial.lightmap` 第二张 RGBA8 纹理（`t1` 线性采样），`scene.hlsl` 将其 RGB 按片元采样乘入着色，缺省绑定 1×1 白色纹理；新增 2×1 明暗 Lightmap GPU 回归测试验证逐像素调制与 alpha 不受影响。
 - CounterStrike 的 `cs-assets` 现把每个 BSP 面的原始 RGB Lightmap 按纹理分桶 shelf-pack 到 512 宽的 RGBA 图集（显示伽马 1.8、曝光 1.15 直接烘入图集字节），顶点记录图集 UV，`cs-scene`/`SceneObject` 携带 Lightmap，`present` 传给 Sparkle 材质；全亮回退面写入 1×1 白色图块。真实 `cs_italy` 捕获 `visible_pixels=920374`、`identified_pixels=783463`，画面保持自然曝光。
 - 真实地图已达到逐像素 Lightmap 采样；大面内部光照由 BSP 原始光照图逐像素决定，不再依赖顶点平均或逐顶点插值。光照强度仍按 GoldSrc 单通道 RGB Lightmap 处理，未引入多 style 混合动画或动态光源。
-- 固定 Boost 修订尚无交换链呈现接口；`launch` 使用真实 Win32 窗口接收键鼠输入、Sparkle Runtime 固定步推进相机、Sparkle DX12 离屏渲染后经 GDI 呈现像素，不宣称原生交换链或垂直同步。
-- 本机只对真实安装的 `cs_italy` 做了完整实测；其他地图需有对应安装内容再验。本仓库不含任何商业素材。
+- Boost `2b9c690cc` 增加原生交换链呈现：`Dx12Backend::create_swapchain` 创建 2 buffer、`FLIP_DISCARD`、`R8G8B8A8_UNORM` DXGI 交换链，`ResidentScene::present` 在 GPU 上 `CopyResource` 到当前 backbuffer、切回 `PRESENT` 后 `Present(1, 0)` 等待垂直同步，颜色目标恢复 `RENDER_TARGET`；隐藏窗口 GPU 回归测试连续呈现两帧并验证尺寸不匹配拒绝。Sparkle Harness `Dx12Scene3dRenderer::attach_swapchain` 把后续渲染帧接到窗口交换链；`launch.rs` 删除全部 GDI 绘图与像素搬运。
+- 当前启动帧仍保留 Harness `Scene3dFrame` 读回以记录颜色/对象 ID/深度摘要；窗口呈现本身不依赖该读回。其他地图需有对应安装内容再验。本仓库不含任何商业素材。
