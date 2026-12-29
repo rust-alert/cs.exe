@@ -11,12 +11,12 @@
 | L2 运行时 | 通过 | `report --steps 600` 返回 `passed=true`：连续三次固定步摘要一致，30/60/144 Hz 显示组织下 600 步摘要一致，均为 `eye=[-21.5442,-3.4289,51.8306] yaw=0.08800 pitch=0.02200 grab=true exit=false captures=1 steps=600`。权威状态由 `cs-runtime` 的 Sparkle Runtime 固定步推进，桌面与验收共用同一 Runtime。 |
 | L3 场景 | 通过 | 真实 `cs_italy`：`source_faces=8528`、`accepted_faces=7839`、`excluded_faces=689`、`missing_resources=0`、`unsupported_features=0`、`invalid_references=0`、`renderable_meshes=87`、`unclassified_faces=0`；严格 `validate` 通过。G01–G10 与资源生命周期测试通过；WAD3 改为读取每纹理内嵌调色板，修复全场景纹理彩噪。 |
 | L4 图形 | 通过 | 真实 DX12：`hardware-backend-dx12`、`AMD Radeon 780M Graphics`。`capture cs_italy` 输出 1280×720 颜色图、对象 ID 图、深度图与 `cs_italy.capture.json`：`draw_calls=87`、`triangles=21038`、`visible_pixels=920374`、`identified_pixels=783463`。CS-H01–H15 渲染/拒绝用例与 H16–H18 生命周期用例通过；每例证据目录含 input、scene-report、resource-report、gpu-evidence、state-trajectory、expected、diff-report、actual.png、object-id.png、depth.png 与 harness `frame-0001.png`。 |
-| L5 产品 | 通过 | `doctor`/`validate`/`report`/`capture`/`launch` 正式命令均退出 0；`pnpm launch -- --frames 5` 在自动发现安装下退出 0，窗口创建成功、`present_mode="dxgi-swapchain"`、`presented_frames=2`、`rendered_frames=1`，推进 5 步；相机变化与窗口重绘均重新渲染并通过 DXGI flip-model 交换链 `Present`，不再调用 GDI `StretchDIBits`。错误路径：不完整安装退出 1，未知参数退出 2。 |
+| L5 产品 | 通过 | `doctor`/`validate`/`report`/`capture`/`launch` 正式命令均退出 0；`pnpm launch -- --frames 5` 在自动发现安装下退出 0，窗口创建成功、`present_mode="dxgi-swapchain"`、`presented_frames=2`、`rendered_frames=1`，推进 5 步；相机变化与窗口重绘均重新渲染并通过 DXGI flip-model 交换链 `Present`，不再调用 GDI `StretchDIBits`；`cs-evidence\launch-swapchain.json` 保存本次启动记录，`cs-evidence\launch-swapchain.png` 为从该原生窗口抓取的 976×579 实际呈现画面，显示真实街巷、建筑与路面。错误路径：不完整安装退出 1，未知参数退出 2。 |
 
 ## 测试与命令
 
 - `cargo test --workspace --locked --offline --features cs-acceptance/dx12 --quiet`（设置 `CS_EVIDENCE_DIR`）退出 0；`cs-assets` 10、`cs-scene` 6、`cs-runtime` 4（含新增初始朝向）、`cs-acceptance` lifecycle 6、gpu_scene 12、geometry_g 10、`cs-game` present 投影 2 等全部通过。
-- 产品证据文件：`doctor.json`、`validate.json`、`report.json`、`launch-1.json`…`launch-3.json`、`harness-manifest.json`、`gpu\CS-Hxx\*`、`lifecycle\CS-H1x\*`。
+- 产品证据文件：`doctor.json`、`validate.json`、`report.json`、`launch-1.json`…`launch-3.json`、`launch-swapchain.json`、`launch-swapchain.png`、`harness-manifest.json`、`gpu\CS-Hxx\*`、`lifecycle\CS-H1x\*`。
 - 真实截图：`cs-capture\cs_italy.png`、`cs_italy.object-id.png`、`cs_italy.depth.png`、`cs_italy.capture.json`。
 
 ## 已知边界
