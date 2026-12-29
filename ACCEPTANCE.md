@@ -6,7 +6,7 @@
 
 | 层级 | 结论 | 实测证据 |
 |---|---|---|
-| L0 源码恢复 | 通过 | 独立仓库 `E:\spark 花火引擎\CounterStrike`，分支 `dev`，无 `origin`；初始恢复提交 `6b34409`，本阶段改动随后提交。旧 Terraria 工作树保全在 `CounterStrike.terraria-legacy-795d0ec`（HEAD `795d0ec`），未作为依赖来源。 |
+| L0 源码恢复 | 通过 | 独立仓库 `E:\spark 花火引擎\CounterStrike`，分支 `dev`，`origin` 为 `https://github.com/rust-alert/cs.exe`，`dev` 已推送并跟踪 `origin/dev`；初始恢复提交 `6b34409`，本阶段改动随后提交。旧 Terraria 工作树保全在 `CounterStrike.terraria-legacy-795d0ec`（HEAD `795d0ec`），未作为依赖来源。 |
 | L1 构建 | 通过 | `cargo metadata --frozen --format-version 1 --offline`、`cargo build --workspace --locked --offline` 均退出 0；workspace 6 个成员；所有 Sparkle 依赖固定到单一 Boost 修订 `73ab2c6368971c982b81cef76d5998cf19abeb78`；源码中 `SparkEngine`/`terraria` 残留为 0；`node --check scripts/launch.mjs`、`counterstrike.mjs` 退出 0。 |
 | L2 运行时 | 通过 | `report --steps 600` 返回 `passed=true`：连续三次固定步摘要一致，30/60/144 Hz 显示组织下 600 步摘要一致，均为 `eye=[-21.5442,-3.4289,51.8306] yaw=0.08800 pitch=0.02200 grab=true exit=false captures=1 steps=600`。权威状态由 `cs-runtime` 的 Sparkle Runtime 固定步推进，桌面与验收共用同一 Runtime。 |
 | L3 场景 | 通过 | 真实 `cs_italy`：`source_faces=8528`、`accepted_faces=7839`、`excluded_faces=689`、`missing_resources=0`、`unsupported_features=0`、`invalid_references=0`、`renderable_meshes=87`、`unclassified_faces=0`；严格 `validate` 通过。G01–G10 与资源生命周期测试通过；WAD3 改为读取每纹理内嵌调色板，修复全场景纹理彩噪。 |
