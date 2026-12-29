@@ -13,7 +13,7 @@ use cs_runtime::{
     KEY_RIGHT, KEY_S, KEY_SPACE, KEY_TAB, KEY_UP, KEY_W,
 };
 use cs_scene::Scene;
-use sparkle_harness::Dx12Scene3dRenderer;
+use sparkle_harness::{Dx12Scene3dRenderer, Scene3dRenderer};
 
 use crate::present;
 
@@ -311,13 +311,13 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
     let mut camera = (scene.spawn_eye, scene.spawn_yaw_rad, 0.0f32);
     let mut scene3d =
         present::scene_to_scene3d_view(scene, camera.0, camera.1, camera.2, WIDTH, HEIGHT)?;
-    // First render already presents to the swap chain; colour readback is kept
-    // for the harness frame record but the window itself never receives pixels.
-    let mut captured = present::render_with(&mut renderer, &scene3d)?;
-    let mut backend = captured.backend.clone();
-    let mut device = captured.frame.device.clone();
-    let mut draw_calls = captured.frame.draw_calls;
-    let mut triangles = captured.frame.triangles;
+    // First present renders on the GPU and flips the swap chain; the window path
+    // never requests a full colour/ID/depth CPU readback.
+    let first = renderer.present_scene(&scene3d).map_err(|e| e.to_string())?;
+    let backend = renderer.backend_name().to_string();
+    let device = renderer.device_identity().to_string();
+    let mut draw_calls = first.draw_calls;
+    let mut triangles = first.triangles;
 
     let mut quit = false;
     let mut inputs = Vec::new();
@@ -366,11 +366,9 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
                     scene3d = present::scene_to_scene3d_view(
                         scene, camera.0, camera.1, camera.2, WIDTH, HEIGHT,
                     )?;
-                    captured = present::render_with(&mut renderer, &scene3d)?;
-                    backend = captured.backend.clone();
-                    device = captured.frame.device.clone();
-                    draw_calls = captured.frame.draw_calls;
-                    triangles = captured.frame.triangles;
+                    let frame = renderer.present_scene(&scene3d).map_err(|e| e.to_string())?;
+                    draw_calls = frame.draw_calls;
+                    triangles = frame.triangles;
                     relit += 1;
                     presented += 1;
                     dirty = false;
@@ -378,7 +376,7 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
             }
         }
         if dirty {
-            present::render_with(&mut renderer, &scene3d)?;
+            renderer.present_scene(&scene3d).map_err(|e| e.to_string())?;
             presented += 1;
             dirty = false;
         }
@@ -392,7 +390,7 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
     let steps = runtime.steps_committed();
     let snapshot = runtime.snapshot_json();
     Ok(format!(
-        "{{\"command\":\"launch\",\"passed\":true,\"map\":\"{}\",\"window_created\":true,\"present_mode\":\"dxgi-swapchain\",\"width\":{},\"height\":{},\"max_frames\":{},\"ticks\":{},\"presented_frames\":{},\"rendered_frames\":{},\"quit_reason\":\"{}\",\"steps\":{},\"backend\":\"{}\",\"device\":\"{}\",\"draw_calls\":{},\"triangles\":{},\"snapshot\":{}}}",
+        "{{\"command\":\"launch\",\"passed\":true,\"map\":\"{}\",\"window_created\":true,\"present_mode\":\"dxgi-swapchain\",\"width\":{},\"height\":{},\"max_frames\":{},\"ticks\":{},\"presented_frames\":{},\"rendered_frames\":{},\"full_readbacks\":{},\"quit_reason\":\"{}\",\"steps\":{},\"backend\":\"{}\",\"device\":\"{}\",\"draw_calls\":{},\"triangles\":{},\"snapshot\":{}}}",
         crate::json_escape(&scene.name),
         WIDTH,
         HEIGHT,
@@ -402,6 +400,7 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
         ticks,
         presented,
         relit,
+        renderer.readback_count(),
         quit_reason,
         steps,
         crate::json_escape(&backend),
