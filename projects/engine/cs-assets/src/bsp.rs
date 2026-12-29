@@ -55,9 +55,17 @@ pub struct MapTexture {
 }
 
 #[derive(Debug, Clone)]
+pub struct MapLightmap {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
+
+#[derive(Debug, Clone)]
 pub struct MapMesh {
     pub texture_index: usize,
     pub vertices: Arc<[MeshVertex]>,
+    pub lightmap: Option<MapLightmap>,
     pub local_aabb: Aabb,
     pub face_indices: Vec<usize>,
     pub revision: u64,
@@ -165,6 +173,7 @@ pub fn load_bsp(
 
     let mut buckets: Vec<Vec<MeshVertex>> = Vec::new();
     let mut bucket_faces: Vec<Vec<usize>> = Vec::new();
+    let mut bucket_atlases: Vec<LightAtlas> = Vec::new();
     let mut tex_index: HashMap<String, usize> = HashMap::new();
     let mut map_textures: Vec<MapTexture> = Vec::new();
 
@@ -233,6 +242,21 @@ pub fn load_bsp(
             ));
             continue;
         };
+        let tex_i = *tex_index.entry(wad_tex.name.clone()).or_insert_with(|| {
+            let idx = map_textures.len();
+            map_textures.push(MapTexture {
+                name: wad_tex.name.clone(),
+                width: wad_tex.width,
+                height: wad_tex.height,
+                rgba: Arc::from(wad_tex.rgba.clone()),
+                kind: wad_tex.kind,
+                source_wad: wad_tex.source_wad.clone(),
+            });
+            buckets.push(Vec::new());
+            bucket_faces.push(Vec::new());
+            bucket_atlases.push(LightAtlas::new());
+            idx
+        });
 
         let mut face_vertices = match collect_face_vertices(
             *face,
@@ -261,12 +285,31 @@ pub fn load_bsp(
         }
 
         let light = sample_face_light(*face, &lighting, &face_vertices, &wad_tex);
+        let atlas_bounds = light
+            .bounds
+            .as_ref()
+            .filter(|bounds| bounds.width > 0 && bounds.width as u32 <= LIGHT_ATLAS_WIDTH && bounds.height > 0)
+            .copied();
+        let (rect_w, rect_h, atlas_x, atlas_y) = if let Some(bounds) = atlas_bounds {
+            let w = bounds.width as u32;
+            let h = bounds.height as u32;
+            let (x, y) = bucket_atlases[tex_i].alloc(w, h);
+            bucket_atlases[tex_i].write_lightmap(x, y, w, h, &lighting, face.lightofs as usize);
+            (w, h, x, y)
+        } else {
+            let (x, y) = bucket_atlases[tex_i].alloc(1, 1);
+            bucket_atlases[tex_i].write_white(x, y);
+            (1, 1, x, y)
+        };
         for vertex in &mut face_vertices {
-            let (lightmap_uv, light_color) = sample_vertex_light(vertex, &light, *face, &lighting);
-            vertex.lightmap_uv = lightmap_uv;
-            vertex.light_color = light_color;
+            let (local_uv, _) = sample_vertex_light(vertex, &light, *face, &lighting);
+            let local_uv = if atlas_bounds.is_some() { local_uv } else { [0.5, 0.5] };
+            vertex.lightmap_uv = [
+                atlas_x as f32 + local_uv[0] * rect_w as f32,
+                atlas_y as f32 + local_uv[1] * rect_h as f32,
+            ];
         }
-        if light.fullbright {
+        if light.fullbright || atlas_bounds.is_none() {
             report.fullbright_faces += 1;
             report.issues.push(issue(
                 face_index,
@@ -275,21 +318,6 @@ pub fn load_bsp(
             ));
         }
         report.accepted_faces += 1;
-
-        let tex_i = *tex_index.entry(wad_tex.name.clone()).or_insert_with(|| {
-            let idx = map_textures.len();
-            map_textures.push(MapTexture {
-                name: wad_tex.name.clone(),
-                width: wad_tex.width,
-                height: wad_tex.height,
-                rgba: Arc::from(wad_tex.rgba.clone()),
-                kind: wad_tex.kind,
-                source_wad: wad_tex.source_wad.clone(),
-            });
-            buckets.push(Vec::new());
-            bucket_faces.push(Vec::new());
-            idx
-        });
         bucket_faces[tex_i].push(face_index);
 
         let normal = face_normal(*plane, face.side != 0);
@@ -305,11 +333,21 @@ pub fn load_bsp(
                         1.0 - v.coord.t / wad_tex.height.max(1) as f32,
                     ],
                     lightmap_uv: v.lightmap_uv,
-                    color: v.light_color,
+                    color: [1.0, 1.0, 1.0],
                 });
             }
         }
         let _ = face_bounds;
+    }
+
+    for (i, verts) in buckets.iter_mut().enumerate() {
+        let atlas = &bucket_atlases[i];
+        let aw = atlas.width.max(1) as f32;
+        let ah = atlas.height.max(1) as f32;
+        for vertex in verts.iter_mut() {
+            vertex.lightmap_uv[0] /= aw;
+            vertex.lightmap_uv[1] /= ah;
+        }
     }
 
     let mut meshes = Vec::new();
@@ -327,9 +365,20 @@ pub fn load_bsp(
                 None => Aabb::from_min_max(p, p),
             });
         }
+        let atlas = &mut bucket_atlases[i];
+        let lightmap = if atlas.height > 0 {
+            Some(MapLightmap {
+                width: atlas.width,
+                height: atlas.height,
+                rgba: Arc::from(std::mem::take(&mut atlas.rgba)),
+            })
+        } else {
+            None
+        };
         meshes.push(MapMesh {
             texture_index: i,
             vertices: Arc::from(verts),
+            lightmap,
             local_aabb: bounds_of(&points),
             face_indices: bucket_faces[i].clone(),
             revision: 1,
@@ -375,6 +424,8 @@ struct CollectedVertex {
     pos: Vec3,
     coord: TexCoordPx,
     lightmap_uv: [f32; 2],
+    /// 保留逐顶点采样的原始值供既有单元测试与回退路径读取；正式渲染使用图集逐像素采样。
+    #[allow(dead_code)]
     light_color: [f32; 3],
 }
 
@@ -383,11 +434,96 @@ struct LightSample {
     bounds: Option<LightBounds>,
 }
 
+#[derive(Clone, Copy)]
 struct LightBounds {
     min_s: i32,
     min_t: i32,
     width: i32,
     height: i32,
+}
+
+const LIGHT_ATLAS_WIDTH: u32 = 512;
+
+/// One shelf-packed RGBA atlas for all face lightmaps sharing a WAD texture.
+/// Each face occupies its own rectangle; vertices carry atlas texel coordinates.
+struct LightAtlas {
+    width: u32,
+    height: u32,
+    cursor_x: u32,
+    cursor_y: u32,
+    shelf_h: u32,
+    rgba: Vec<u8>,
+}
+
+impl LightAtlas {
+    fn new() -> Self {
+        Self {
+            width: LIGHT_ATLAS_WIDTH,
+            height: 0,
+            cursor_x: 0,
+            cursor_y: 0,
+            shelf_h: 0,
+            rgba: Vec::new(),
+        }
+    }
+
+    fn alloc(&mut self, w: u32, h: u32) -> (u32, u32) {
+        if self.cursor_x + w > self.width {
+            self.cursor_x = 0;
+            self.cursor_y += self.shelf_h.max(1);
+            self.shelf_h = 0;
+        }
+        let x = self.cursor_x;
+        let y = self.cursor_y;
+        self.cursor_x += w;
+        self.shelf_h = self.shelf_h.max(h);
+        let needed_h = self.cursor_y + self.shelf_h;
+        if needed_h > self.height {
+            self.height = needed_h;
+            self.rgba
+                .resize((self.width * self.height * 4) as usize, 255);
+        }
+        (x, y)
+    }
+
+    fn write_white(&mut self, x: u32, y: u32) {
+        let idx = ((y * self.width + x) * 4) as usize;
+        self.rgba[idx..idx + 4].copy_from_slice(&[255, 255, 255, 255]);
+    }
+
+    fn write_lightmap(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        lighting: &[u8],
+        ofs: usize,
+    ) {
+        for row in 0..height {
+            for col in 0..width {
+                let src = ofs + ((row * width + col) * 3) as usize;
+                let rgb = [
+                    expose_channel(lighting[src] as f32 / 255.0),
+                    expose_channel(lighting[src + 1] as f32 / 255.0),
+                    expose_channel(lighting[src + 2] as f32 / 255.0),
+                ];
+                let dst = (((y + row) * self.width + (x + col)) * 4) as usize;
+                self.rgba[dst..dst + 4].copy_from_slice(&[
+                    (rgb[0] * 255.0).round() as u8,
+                    (rgb[1] * 255.0).round() as u8,
+                    (rgb[2] * 255.0).round() as u8,
+                    255,
+                ]);
+            }
+        }
+    }
+}
+
+fn expose_channel(value: f32) -> f32 {
+    const DISPLAY_GAMMA: f32 = 1.8;
+    const EXPOSURE: f32 = 1.15;
+    (value.clamp(0.0, 1.0).powf(1.0 / DISPLAY_GAMMA) * EXPOSURE).clamp(0.0, 1.0)
 }
 
 #[allow(clippy::too_many_arguments)]

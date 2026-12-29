@@ -58,6 +58,14 @@ pub struct SceneTexture {
     pub rgba: Arc<[u8]>,
 }
 
+/// 对象级 Lightmap 图集（RGBA8，线性光照值已按显示伽马/曝光展开）。
+#[derive(Debug, Clone)]
+pub struct SceneLightmap {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
+
 /// 可绘制场景对象。它引用资产定义，不持有 GPU 句柄。
 #[derive(Debug, Clone)]
 pub struct SceneObject {
@@ -68,6 +76,7 @@ pub struct SceneObject {
     pub revision: u64,
     pub transform: Transform,
     pub vertices: Arc<[MeshVertex]>,
+    pub lightmap: Option<SceneLightmap>,
     pub local_aabb: cs_types::Aabb,
     pub face_indices: Vec<usize>,
 }
@@ -107,6 +116,11 @@ impl Scene {
                     revision: mesh.revision,
                     transform: Transform::IDENTITY,
                     vertices: Arc::clone(&mesh.vertices),
+                    lightmap: mesh.lightmap.as_ref().map(|lightmap| SceneLightmap {
+                        width: lightmap.width,
+                        height: lightmap.height,
+                        rgba: Arc::clone(&lightmap.rgba),
+                    }),
                     local_aabb: mesh.local_aabb,
                     face_indices: mesh.face_indices.clone(),
                 }

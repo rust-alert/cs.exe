@@ -56,7 +56,12 @@ pub fn scene_to_scene3d_view(
         let id = index as u64 + 1;
         let positions: Vec<[f32; 3]> = object.vertices.iter().map(|v| v.position).collect();
         let uvs: Vec<[f32; 2]> = object.vertices.iter().map(|v| v.uv).collect();
-        let colors: Vec<[f32; 4]> = object.vertices.iter().map(vertex_light).collect();
+        let colors: Vec<[f32; 4]> = if object.lightmap.is_some() {
+            vec![[1.0, 1.0, 1.0, 1.0]; object.vertices.len()]
+        } else {
+            object.vertices.iter().map(vertex_light).collect()
+        };
+        let lightmap_uvs: Vec<[f32; 2]> = object.vertices.iter().map(|v| v.lightmap_uv).collect();
         if positions.is_empty() || positions.len() % 3 != 0 {
             return Err(format!("object {index} is not a triangle list"));
         }
@@ -66,6 +71,7 @@ pub fn scene_to_scene3d_view(
             positions,
             uvs,
             colors,
+            lightmap_uvs,
             indices,
         });
 
@@ -79,6 +85,11 @@ pub fn scene_to_scene3d_view(
             id,
             rgba: [1.0, 1.0, 1.0, 1.0],
             texture: Some(texture),
+            lightmap: object.lightmap.as_ref().map(|lightmap| Scene3dTexture {
+                width: lightmap.width,
+                height: lightmap.height,
+                rgba: lightmap.rgba.to_vec(),
+            }),
             alpha_cutoff: if kind == TextureKind::Masked {
                 Some(0.5)
             } else {

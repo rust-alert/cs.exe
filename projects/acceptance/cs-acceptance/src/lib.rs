@@ -145,6 +145,7 @@ fn rect_geometry(
         ],
         uvs: vec![[0.0, 0.0], [u_max, 0.0], [u_max, 1.0], [0.0, 1.0]],
         colors: Vec::new(),
+        lightmap_uvs: Vec::new(),
         indices: vec![0, 1, 2, 0, 2, 3],
     }
 }
@@ -162,6 +163,7 @@ fn solid_material(id: u64, rgba: [f32; 4]) -> Scene3dMaterial {
         id,
         rgba,
         texture: None,
+        lightmap: None,
         alpha_cutoff: None,
     }
 }
@@ -175,6 +177,7 @@ fn texture_material(
         id,
         rgba: [1.0, 1.0, 1.0, 1.0],
         texture: Some(texture),
+        lightmap: None,
         alpha_cutoff,
     }
 }
@@ -331,6 +334,7 @@ pub fn light_difference() -> Scene3d {
                 id: 2,
                 rgba: [0.25, 0.25, 0.25, 1.0],
                 texture: Some(texture(1, 1, vec![255, 255, 255, 255])),
+                lightmap: None,
                 alpha_cutoff: None,
             },
         ],

@@ -7,7 +7,7 @@
 | 层级 | 结论 | 实测证据 |
 |---|---|---|
 | L0 源码恢复 | 通过 | 独立仓库 `E:\spark 花火引擎\CounterStrike`，分支 `dev`，无 `origin`；初始恢复提交 `6b34409`，本阶段改动随后提交。旧 Terraria 工作树保全在 `CounterStrike.terraria-legacy-795d0ec`（HEAD `795d0ec`），未作为依赖来源。 |
-| L1 构建 | 通过 | `cargo metadata --frozen --format-version 1 --offline`、`cargo build --workspace --locked --offline` 均退出 0；workspace 6 个成员；所有 Sparkle 依赖固定到单一 Boost 修订 `f8293e3c0ab2ae097a1c0d1f789c57fb8f85a9a6`；源码中 `SparkEngine`/`terraria` 残留为 0；`node --check scripts/launch.mjs`、`counterstrike.mjs` 退出 0。 |
+| L1 构建 | 通过 | `cargo metadata --frozen --format-version 1 --offline`、`cargo build --workspace --locked --offline` 均退出 0；workspace 6 个成员；所有 Sparkle 依赖固定到单一 Boost 修订 `1655d3775a9729944f4a9cf8afdbe783a4124dfc`；源码中 `SparkEngine`/`terraria` 残留为 0；`node --check scripts/launch.mjs`、`counterstrike.mjs` 退出 0。 |
 | L2 运行时 | 通过 | `report --steps 600` 返回 `passed=true`：连续三次固定步摘要一致，30/60/144 Hz 显示组织下 600 步摘要一致，均为 `eye=[-21.5442,-3.4289,51.8306] yaw=0.08800 pitch=0.02200 grab=true exit=false captures=1 steps=600`。权威状态由 `cs-runtime` 的 Sparkle Runtime 固定步推进，桌面与验收共用同一 Runtime。 |
 | L3 场景 | 通过 | 真实 `cs_italy`：`source_faces=8528`、`accepted_faces=7839`、`excluded_faces=689`、`missing_resources=0`、`unsupported_features=0`、`invalid_references=0`、`renderable_meshes=87`、`unclassified_faces=0`；严格 `validate` 通过。G01–G10 与资源生命周期测试通过；WAD3 改为读取每纹理内嵌调色板，修复全场景纹理彩噪。 |
 | L4 图形 | 通过 | 真实 DX12：`hardware-backend-dx12`、`AMD Radeon 780M Graphics`。`capture cs_italy` 输出 1280×720 颜色图、对象 ID 图、深度图与 `cs_italy.capture.json`：`draw_calls=87`、`triangles=21038`、`visible_pixels=920366`、`identified_pixels=783463`。CS-H01–H15 渲染/拒绝用例与 H16–H18 生命周期用例通过；每例证据目录含 input、scene-report、resource-report、gpu-evidence、state-trajectory、expected、diff-report、actual.png、object-id.png、depth.png 与 harness `frame-0001.png`。 |
@@ -21,7 +21,8 @@
 
 ## 已知边界
 
-- Boost `f8293e3c0` 为正式三维场景增加可选逐顶点 RGBA：DX12 顶点布局改为 `POSITION + TEXCOORD0 + COLOR0`，`scene.hlsl` 将顶点色与实例色调相乘，并通过非对称三色三角形 GPU 测试验证逐顶点插值。CS 已用 `MeshVertex.color` 逐顶点写入 Lightmap 光照（不再取对象平均值），材质基础色恢复白色；真实 `cs_italy` 捕获 `visible_pixels=920366`、`identified_pixels=783463`，画面保持自然曝光。
-- 真实地图当前按逐顶点 Lightmap 采样并在三角面上插值上色，尚未逐像素采样 Lightmap；局部明暗差异较对象平均值更细，但大面内部的像素级光照仍需上游光照图纹理与第二套 UV/采样器支持。不影响几何、纹理、遮挡与对象 ID 的正确性。
+- Boost `1655d3775` 为正式三维场景增加逐像素 Lightmap：`Scene3dGeometry.lightmap_uvs` 第二套 UV、`Scene3dMaterial.lightmap` 第二张 RGBA8 纹理（`t1` 线性采样），`scene.hlsl` 将其 RGB 按片元采样乘入着色，缺省绑定 1×1 白色纹理；新增 2×1 明暗 Lightmap GPU 回归测试验证逐像素调制与 alpha 不受影响。
+- CounterStrike 的 `cs-assets` 现把每个 BSP 面的原始 RGB Lightmap 按纹理分桶 shelf-pack 到 512 宽的 RGBA 图集（显示伽马 1.8、曝光 1.15 直接烘入图集字节），顶点记录图集 UV，`cs-scene`/`SceneObject` 携带 Lightmap，`present` 传给 Sparkle 材质；全亮回退面写入 1×1 白色图块。真实 `cs_italy` 捕获 `visible_pixels=920374`、`identified_pixels=783463`，画面保持自然曝光。
+- 真实地图已达到逐像素 Lightmap 采样；大面内部光照由 BSP 原始光照图逐像素决定，不再依赖顶点平均或逐顶点插值。光照强度仍按 GoldSrc 单通道 RGB Lightmap 处理，未引入多 style 混合动画或动态光源。
 - 固定 Boost 修订尚无交换链呈现接口；`launch` 使用真实 Win32 窗口接收键鼠输入、Sparkle Runtime 固定步推进相机、Sparkle DX12 离屏渲染后经 GDI 呈现像素，不宣称原生交换链或垂直同步。
 - 本机只对真实安装的 `cs_italy` 做了完整实测；其他地图需有对应安装内容再验。本仓库不含任何商业素材。
