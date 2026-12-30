@@ -37,8 +37,12 @@ fn p02_nonzero_steps_cli_or_missing_install_fails() {
     assert!(!out.status.success(), "missing install must be a failure");
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
+    // The OS path error is localized (Chinese or English runner), so require the
+    // stable product prefix and requested path rather than one locale's wording.
     assert!(
-        err.contains("安装") || err.contains("已校验") || err.contains("找不到"),
+        err.starts_with("counterstrike:")
+            && err.contains("Z:\\definitely-missing-half-life")
+            && (err.contains("os error 3") || err.contains("系统找不到") || err.contains("cannot find the path")),
         "missing install diagnostic must be readable: {err}"
     );
 }
