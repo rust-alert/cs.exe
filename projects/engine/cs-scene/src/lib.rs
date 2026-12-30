@@ -105,6 +105,8 @@ pub struct Scene {
     pub asset_report: AssetReport,
     /// 资源平均色（+X,-X,+Y,-Y,+Z,-Z）；无天空资源时为 None。
     pub sky_colors: Option<[[f32; 3]; 6]>,
+    /// 六向天空水平图集（宽=6*单面宽，高=单面高，RGBA8）。
+    pub sky_atlas: Option<(u32, u32, Vec<u8>)>,
 }
 
 impl Scene {
@@ -153,6 +155,7 @@ impl Scene {
             .collect();
         let asset_report = map.report.clone();
         let sky_colors = map.sky_colors;
+        let sky_atlas = map.sky_atlas;
         Self {
             name: map.name,
             spawn_eye: map.spawn_eye,
@@ -162,6 +165,7 @@ impl Scene {
             objects,
             asset_report,
             sky_colors,
+            sky_atlas,
         }
     }
 

@@ -174,6 +174,11 @@ pub fn scene_to_scene3d_view_at(
                 negative_y: v(3),
                 positive_z: v(4),
                 negative_z: v(5),
+                atlas: scene.sky_atlas.as_ref().map(|(width, height, rgba)| Scene3dTexture {
+                    width: *width,
+                    height: *height,
+                    rgba: rgba.clone(),
+                }),
             })
         })
         .map_err(|e| e.to_string())

@@ -9,7 +9,7 @@
 | ReHLDS | 服务端运行时参考 | 浅克隆提交 `8305936010ccd038af7665a17527df5c53965f58`；tree 检索未发现客户端天空/材质渲染文件 | 仅确认服务端定位，不覆盖客户端渲染对照 |
 | HLSDK Portable | `const.h` 渲染常量与客户端实体公开语义参考 | 浅克隆 `FWGS/hlsdk-portable`，提交 `1db250cfe37e5c4ade9405b236de33ce1db6d17e`；tree 确认 `common/const.h`、`cl_dll/entity.cpp`、`cl_dll/hl/hl_baseentity.cpp` 存在 | 仅核到文件身份与本机独立解析；未拷贝源码 |
 | TrenchBroom | Half-Life FGD 的 `skyname` / `rendermode` 字段语义参考 | 浅克隆提交 `77c5b70941202f7ac8d1c0d47111de3bc63296aa`；读取 `HalfLife.fgd`：`rendermode` 0 Normal / 1 Color / 2 Texture / 3 Glow / 4 Solid / 5 Additive，`renderamt` 1..255，`func_illusionary` 使用 RenderFields；`GameConfig.cfg` 指向 `gfx/palette.lmp` | 已对照字段枚举；未运行编辑器 |
-| Boost `sparkle-renderer`（`dev` `8677056f8b3f3429a4a62f54450fcfb75b7e1fb7`） | 正式三维场景渲染、DX12 驻留、生成捕获 PNG、六方向天空 pass | 本机 DX12 测试与真实地图启动/捕获；产品固定到该修订 | 通过；`cs-game` 正式依赖树不再含 `sparkle-harness` |
+| Boost `sparkle-renderer`（`dev` `14bf703682a3d40ad59761d60643b0e80df81ae7`） | 正式三维场景渲染、DX12 驻留、生成捕获 PNG、六方向天空图集 pass | 本机 DX12 测试与真实地图启动/捕获；产品固定到该修订 | 通过；`cs-game` 正式依赖树不再含 `sparkle-harness` |
 | Boost `sparkle-harness` | 仅作为验收测试驱动和只读观察（`Dx12Scene3dRenderer::render` 显式读回用于逐像素断言） | `cs-acceptance` 的 `dx12` 特性使用；不在 `cs-game` 正式依赖闭包 | 通过；launch 走 `present_scene`，`full_readbacks=0` |
 | CounterStrike 产品运行时 `cs-runtime` | 唯一权威会话、60 Hz 固定步、暂停/失焦/退出/重开 | 单元测试、report、capture、launch、桌面窗口共用 `SessionDescriptor` + `CsRuntime` | 通过（见 ACCEPTANCE.md 实测数据） |
 
@@ -20,5 +20,5 @@
 | worldspawn 普通贴图 | `Opaque`/`Masked` 按 WAD 纹理 alpha | 普通 alpha 或 0.5 cutoff | 与普通刷子实体按贴图合批 |
 | `func_illusionary` + `rendermode=5` | `Additive`，alpha=`renderamt/255` | 独立材质，不写深度、`LESS_EQUAL` 深度测试、在 opaque 后绘制 | 每个模型独立对象，Havana 10 个实体 / 60 面 |
 | 其他刷子实体（`func_wall`、`func_door` 等） | 按 `rendermode` 保留：0 普通按贴图 `Opaque`/`Masked` 合批；2/4 为独立 `Alpha`（`renderamt/255`）；5 为 `Additive` | 几何保留，mode2/4/5 各自分桶，避免同纹理多状态丢失；不再误记为不支持而丢弃 | 通过；mode2/4 独立材质使对象数上升并已计入报告 |
-| `sky` 贴图面 / `worldspawn.skyname` | `MaterialKind::Sky` 仅作场景分类与资产归属；worldspawn `skyname` 提取并核对六向 `gfx/env/<name>{ft,bk,lf,rt,up,dn}.tga`；资产层解码未压缩 24/32 位 TGA 并求六向平均色 | 天空面不按普通几何绘制，由 `SceneSky` 六向环境 pass 覆盖；旋转随相机、平移无视差、不写 object id/深度；平均色来自真实 TGA，解码失败回退默认六色 | 环境 pass 通过；逐像素 cubemap 采样与缺方向渲染夹具尚未实现 |
+| `sky` 贴图面 / `worldspawn.skyname` | `MaterialKind::Sky` 仅作场景分类与资产归属；worldspawn `skyname` 提取并核对六向 `gfx/env/<name>{ft,bk,lf,rt,up,dn}.tga`；资产层解码未压缩 24/32 位 TGA 并组成六面水平 RGBA8 图集（平均色回退） | 天空面不按普通几何绘制，由 `SceneSky` 六向环境 pass 按方向选择图集 tile 逐像素采样；旋转随相机、平移无视差、不写 object id/深度 | 六向图集真实采样与非法形状拒绝通过；缺方向以资产诊断拒绝 strict，回退颜色仍可绘制 |
 | `clip`/`aaatrigger`/`null`/`origin` | 工具面 | 排除并记入 `AssetReport.issues` | 不进入场景 |

@@ -140,6 +140,7 @@ fn sky_colors() -> Scene3dSky {
         negative_y: [0.5, 0.0, 0.5, 1.0],
         positive_z: [0.0, 0.0, 1.0, 1.0],
         negative_z: [1.0, 1.0, 0.0, 1.0],
+        atlas: None,
     }
 }
 
@@ -199,4 +200,72 @@ fn cs7_six_direction_sky_rotates_with_camera_has_no_translation_parallax_and_kee
     let frame_t = renderer.render(&translated).expect("translated sky frame");
     let corner_t = cs_acceptance::color_at(&frame_t, 4, 4);
     assert_eq!(corner_t, corner_r, "translation must not change sky direction or cause parallax");
+}
+
+fn sky_atlas_fixture() -> Scene3dTexture {
+    let face = 8u32;
+    let colors: [[u8; 4]; 6] = [
+        [255, 0, 0, 255],     // +X
+        [0, 255, 0, 255],     // -X
+        [0, 0, 255, 255],     // +Y
+        [255, 255, 0, 255],   // -Y
+        [255, 0, 255, 255],   // +Z
+        [0, 255, 255, 255],   // -Z
+    ];
+    let width = face * 6;
+    let mut rgba = Vec::with_capacity((width * face * 4) as usize);
+    for _y in 0..face {
+        for color in colors {
+            for _x in 0..face {
+                rgba.extend_from_slice(&color);
+            }
+        }
+    }
+    Scene3dTexture { width, height: face, rgba }
+}
+
+#[test]
+fn cs7_six_face_sky_atlas_samples_direction_tiles_and_rejects_bad_shape() {
+    let mut renderer = Dx12Scene3dRenderer::new().expect("DX12 renderer");
+    let mut scene = sky_scene([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    scene.sky.as_mut().unwrap().atlas = Some(sky_atlas_fixture());
+    let frame = renderer.render(&scene).expect("atlas sky frame");
+    let center = cs_acceptance::color_at(&frame, 16, 16);
+    assert!(center[0] > 230 && center[2] > 230 && center[1] < 20, "+Z atlas tile must be magenta, got {center:?}");
+
+    let rotated = sky_scene([
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]).with_sky(Scene3dSky {
+        positive_x: [0.0; 4],
+        negative_x: [0.0; 4],
+        positive_y: [0.0; 4],
+        negative_y: [0.0; 4],
+        positive_z: [0.0; 4],
+        negative_z: [0.0; 4],
+        atlas: Some(sky_atlas_fixture()),
+    }).expect("valid rotated atlas sky");
+    let frame_r = renderer.render(&rotated).expect("rotated atlas sky frame");
+    let center_r = cs_acceptance::color_at(&frame_r, 16, 16);
+    assert!(center_r[0] > 230 && center_r[1] < 20 && center_r[2] < 20, "+X atlas tile must be red, got {center_r:?}");
+
+    let bad = Scene3dSky {
+        positive_x: [0.0; 4],
+        negative_x: [0.0; 4],
+        positive_y: [0.0; 4],
+        negative_y: [0.0; 4],
+        positive_z: [0.0; 4],
+        negative_z: [0.0; 4],
+        atlas: Some(Scene3dTexture { width: 6, height: 2, rgba: vec![0; 6 * 2 * 4] }),
+    };
+    assert!(Scene3d::new(view(), vec![solid_quad()], vec![material(1, [0.0; 4], Scene3dBlend::Alpha)], vec![instance(1, 1)])
+        .and_then(|scene| scene.with_sky(bad))
+        .is_err(), "non-6:1 sky atlas must be rejected");
 }

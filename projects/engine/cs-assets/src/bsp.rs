@@ -44,6 +44,8 @@ pub struct LoadedMap {
     pub report: AssetReport,
     /// 从 `skyname` 的六向 TGA 解码得到的平均线性色（+X,-X,+Y,-Y,+Z,-Z）。
     pub sky_colors: Option<[[f32; 3]; 6]>,
+    /// 六向 TGA 组成水平图集（宽度=6*单面宽，高度=单面高，RGBA8，自左上角）。
+    pub sky_atlas: Option<(u32, u32, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -739,6 +741,10 @@ pub fn load_bsp(
         let layout = resolve_install(install_root_from_map(path)).ok()?;
         load_sky_colors(&layout, sky_name)
     });
+    let sky_atlas = report.sky_name.as_ref().and_then(|sky_name| {
+        let layout = resolve_install(install_root_from_map(path)).ok()?;
+        load_sky_atlas(&layout, sky_name)
+    });
     if options.strict && !report.is_strictly_valid() {
         return Err(AssetError::strict(format!(
             "map={stem} source={} accepted={} excluded={} missing={} unsupported={} invalid={} meshes={} unclassified={}",
@@ -762,6 +768,7 @@ pub fn load_bsp(
         meshes,
         report,
         sky_colors,
+        sky_atlas,
     })
 }
 
@@ -784,6 +791,58 @@ fn load_sky_colors(layout: &InstallLayout, sky_name: &str) -> Option<[[f32; 3]; 
         colors[slot] = average_tga_rgb(&bytes)?;
     }
     Some(colors)
+}
+
+fn load_sky_atlas(layout: &InstallLayout, sky_name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let names = ["rt", "lf", "up", "dn", "ft", "bk"];
+    let mut faces = Vec::with_capacity(6);
+    for side in names {
+        let file = format!("{}{}.tga", sky_name.to_ascii_lowercase(), side);
+        let cstrike = layout.cstrike.join("gfx").join("env").join(&file);
+        let path = if cstrike.is_file() {
+            cstrike
+        } else {
+            layout.valve.join("gfx").join("env").join(&file)
+        };
+        let bytes = fs::read(&path).ok()?;
+        faces.push(decode_tga_rgba(&bytes)?);
+    }
+    let (face_w, face_h) = (faces[0].0, faces[0].1);
+    if faces.iter().any(|(w, h, _)| *w != face_w || *h != face_h) {
+        return None;
+    }
+    let atlas_w = face_w.checked_mul(6)?;
+    let mut rgba = Vec::with_capacity(atlas_w as usize * face_h as usize * 4);
+    for y in 0..face_h as usize {
+        for (_, _, face) in &faces {
+            let row = &face[y * face_w as usize * 4..(y + 1) * face_w as usize * 4];
+            rgba.extend_from_slice(row);
+        }
+    }
+    Some((atlas_w, face_h, rgba))
+}
+
+fn decode_tga_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.len() < 18 || bytes[2] != 2 {
+        return None;
+    }
+    let width = u16::from_le_bytes(bytes[12..14].try_into().ok()?) as usize;
+    let height = u16::from_le_bytes(bytes[14..16].try_into().ok()?) as usize;
+    let bpp = bytes[16] as usize;
+    let channels = bpp / 8;
+    if width == 0 || height == 0 || !(bpp == 24 || bpp == 32) {
+        return None;
+    }
+    let pixels = width.checked_mul(height)?;
+    let end = 18usize.checked_add(pixels.checked_mul(channels)?)?;
+    if bytes.len() < end {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(pixels * 4);
+    for pixel in bytes[18..end].chunks_exact(channels) {
+        rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], if channels == 4 { pixel[3] } else { 255 }]);
+    }
+    Some((width as u32, height as u32, rgba))
 }
 
 fn average_tga_rgb(bytes: &[u8]) -> Option<[f32; 3]> {
@@ -1811,5 +1870,25 @@ mod tests {
         assert_eq!(map.report.unclassified_faces(), 0);
         assert!(!map.report.is_strictly_valid());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn sky_tga_decoder_reads_bgr_pixels_and_rejects_truncated_or_wrong_type() {
+        let mut tga = vec![0u8; 18];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&2u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&1u16.to_le_bytes());
+        tga[16] = 24;
+        tga.extend_from_slice(&[10, 20, 30, 40, 50, 60]); // BGR, BGR
+        let (w, h, rgba) = decode_tga_rgba(&tga).expect("24-bit tga decodes");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(rgba, vec![30, 20, 10, 255, 60, 50, 40, 255]);
+        let avg = average_tga_rgb(&tga).unwrap();
+        assert!((avg[0] - 45.0 / 255.0).abs() < 1e-5);
+        assert!((avg[1] - 35.0 / 255.0).abs() < 1e-5);
+        assert!((avg[2] - 25.0 / 255.0).abs() < 1e-5);
+        assert!(decode_tga_rgba(&tga[..20]).is_none(), "truncated pixel data must fail");
+        tga[2] = 10;
+        assert!(decode_tga_rgba(&tga).is_none(), "unsupported TGA type must fail explicitly");
     }
 }
