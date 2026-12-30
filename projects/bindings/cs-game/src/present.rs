@@ -157,13 +157,23 @@ pub fn scene_to_scene3d_view_at(
     };
     Scene3d::new(view, geometries, materials, instances)
         .and_then(|scene3d| {
+            let fallback = [
+                [0.24, 0.44, 0.72],
+                [0.30, 0.50, 0.76],
+                [0.08, 0.24, 0.62],
+                [0.14, 0.16, 0.18],
+                [0.28, 0.48, 0.74],
+                [0.22, 0.40, 0.68],
+            ];
+            let c = scene.sky_colors.unwrap_or(fallback);
+            let v = |i: usize| [c[i][0], c[i][1], c[i][2], 1.0];
             scene3d.with_sky(Scene3dSky {
-                positive_x: [0.24, 0.44, 0.72, 1.0],
-                negative_x: [0.30, 0.50, 0.76, 1.0],
-                positive_y: [0.08, 0.24, 0.62, 1.0],
-                negative_y: [0.14, 0.16, 0.18, 1.0],
-                positive_z: [0.28, 0.48, 0.74, 1.0],
-                negative_z: [0.22, 0.40, 0.68, 1.0],
+                positive_x: v(0),
+                negative_x: v(1),
+                positive_y: v(2),
+                negative_y: v(3),
+                positive_z: v(4),
+                negative_z: v(5),
             })
         })
         .map_err(|e| e.to_string())

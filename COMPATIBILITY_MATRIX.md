@@ -20,5 +20,5 @@
 | worldspawn 普通贴图 | `Opaque`/`Masked` 按 WAD 纹理 alpha | 普通 alpha 或 0.5 cutoff | 与普通刷子实体按贴图合批 |
 | `func_illusionary` + `rendermode=5` | `Additive`，alpha=`renderamt/255` | 独立材质，不写深度、`LESS_EQUAL` 深度测试、在 opaque 后绘制 | 每个模型独立对象，Havana 10 个实体 / 60 面 |
 | 其他刷子实体（`func_wall`、`func_door` 等） | 按 `rendermode` 保留：0 普通按贴图 `Opaque`/`Masked` 合批；2/4 为独立 `Alpha`（`renderamt/255`）；5 为 `Additive` | 几何保留，mode2/4/5 各自分桶，避免同纹理多状态丢失；不再误记为不支持而丢弃 | 通过；mode2/4 独立材质使对象数上升并已计入报告 |
-| `sky` 贴图面 / `worldspawn.skyname` | `MaterialKind::Sky` 仅作场景分类与资产归属；worldspawn `skyname` 提取并核对六向 `gfx/env/<name>{ft,bk,lf,rt,up,dn}.tga` | 天空面不按普通几何绘制，由 `SceneSky` 程序化六向环境 pass 覆盖；旋转随相机、平移无视差、不写 object id/深度 | 环境 pass 通过；真实 TGA 解码为 cubemap 与缺方向渲染夹具尚未实现 |
+| `sky` 贴图面 / `worldspawn.skyname` | `MaterialKind::Sky` 仅作场景分类与资产归属；worldspawn `skyname` 提取并核对六向 `gfx/env/<name>{ft,bk,lf,rt,up,dn}.tga`；资产层解码未压缩 24/32 位 TGA 并求六向平均色 | 天空面不按普通几何绘制，由 `SceneSky` 六向环境 pass 覆盖；旋转随相机、平移无视差、不写 object id/深度；平均色来自真实 TGA，解码失败回退默认六色 | 环境 pass 通过；逐像素 cubemap 采样与缺方向渲染夹具尚未实现 |
 | `clip`/`aaatrigger`/`null`/`origin` | 工具面 | 排除并记入 `AssetReport.issues` | 不进入场景 |

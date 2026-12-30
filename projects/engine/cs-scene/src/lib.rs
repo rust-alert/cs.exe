@@ -103,6 +103,8 @@ pub struct Scene {
     pub textures: Vec<SceneTexture>,
     pub objects: Vec<SceneObject>,
     pub asset_report: AssetReport,
+    /// 资源平均色（+X,-X,+Y,-Y,+Z,-Z）；无天空资源时为 None。
+    pub sky_colors: Option<[[f32; 3]; 6]>,
 }
 
 impl Scene {
@@ -150,6 +152,7 @@ impl Scene {
             })
             .collect();
         let asset_report = map.report.clone();
+        let sky_colors = map.sky_colors;
         Self {
             name: map.name,
             spawn_eye: map.spawn_eye,
@@ -158,6 +161,7 @@ impl Scene {
             textures,
             objects,
             asset_report,
+            sky_colors,
         }
     }
 

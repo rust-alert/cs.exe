@@ -12,7 +12,7 @@ use std::{
 use cs_types::{Aabb, AssetError, AssetIssue, AssetReport, MaterialKind, MeshVertex, TextureKind, Vec3};
 
 use crate::{
-    install::resolve_install,
+    install::{InstallLayout, resolve_install},
     wad::{WadBundle, load_named_wads},
 };
 
@@ -42,6 +42,8 @@ pub struct LoadedMap {
     pub textures: Vec<MapTexture>,
     pub meshes: Vec<MapMesh>,
     pub report: AssetReport,
+    /// 从 `skyname` 的六向 TGA 解码得到的平均线性色（+X,-X,+Y,-Y,+Z,-Z）。
+    pub sky_colors: Option<[[f32; 3]; 6]>,
 }
 
 #[derive(Debug, Clone)]
@@ -733,6 +735,10 @@ pub fn load_bsp(
         .unwrap_or("map")
         .to_string();
 
+    let sky_colors = report.sky_name.as_ref().and_then(|sky_name| {
+        let layout = resolve_install(install_root_from_map(path)).ok()?;
+        load_sky_colors(&layout, sky_name)
+    });
     if options.strict && !report.is_strictly_valid() {
         return Err(AssetError::strict(format!(
             "map={stem} source={} accepted={} excluded={} missing={} unsupported={} invalid={} meshes={} unclassified={}",
@@ -755,7 +761,60 @@ pub fn load_bsp(
         textures: map_textures,
         meshes,
         report,
+        sky_colors,
     })
+}
+
+/// 解码 GoldSrc 六向天空 TGA 并求平均色。当前支持未压缩 24/32 位真彩色；
+/// 解码失败或任一方向缺失返回 None（报告层已记录缺失原因）。
+fn load_sky_colors(layout: &InstallLayout, sky_name: &str) -> Option<[[f32; 3]; 6]> {
+    let names = ["rt", "lf", "up", "dn", "ft", "bk"];
+    let mut colors = [[0.0f32; 3]; 6];
+    for (slot, side) in names.iter().enumerate() {
+        let file = format!("{}{}.tga", sky_name.to_ascii_lowercase(), side);
+        let path = {
+            let cstrike = layout.cstrike.join("gfx").join("env").join(&file);
+            if cstrike.is_file() {
+                cstrike
+            } else {
+                layout.valve.join("gfx").join("env").join(&file)
+            }
+        };
+        let bytes = fs::read(&path).ok()?;
+        colors[slot] = average_tga_rgb(&bytes)?;
+    }
+    Some(colors)
+}
+
+fn average_tga_rgb(bytes: &[u8]) -> Option<[f32; 3]> {
+    if bytes.len() < 18 || bytes[2] != 2 {
+        return None;
+    }
+    let width = u16::from_le_bytes(bytes[12..14].try_into().ok()?) as usize;
+    let height = u16::from_le_bytes(bytes[14..16].try_into().ok()?) as usize;
+    let bpp = bytes[16] as usize;
+    let channels = bpp / 8;
+    if width == 0 || height == 0 || !(bpp == 24 || bpp == 32) {
+        return None;
+    }
+    let pixels = width.checked_mul(height)?;
+    let end = 18usize.checked_add(pixels.checked_mul(channels)?)?;
+    if bytes.len() < end {
+        return None;
+    }
+    let mut sum = [0u64; 3];
+    for pixel in bytes[18..end].chunks_exact(channels) {
+        // TGA 为 BGR(A) 字节序。
+        sum[0] += pixel[2] as u64;
+        sum[1] += pixel[1] as u64;
+        sum[2] += pixel[0] as u64;
+    }
+    let n = pixels as f32 * 255.0;
+    Some([
+        (sum[0] as f32 / n).clamp(0.0, 1.0),
+        (sum[1] as f32 / n).clamp(0.0, 1.0),
+        (sum[2] as f32 / n).clamp(0.0, 1.0),
+    ])
 }
 
 struct CollectedVertex {
