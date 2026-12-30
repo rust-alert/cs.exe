@@ -289,6 +289,10 @@ fn command_launch(options: &Options) -> Result<(), Failure> {
         let scene = load_scene(&layout, options, true)?;
         scene.validate_strict()?;
         let summary = launch::run(&scene, options.frames).map_err(Failure::Asset)?;
+        if let Some(path) = &options.out {
+            std::fs::write(path, &summary)
+                .map_err(|e| Failure::Asset(AssetError::io(path, &e).to_string()))?;
+        }
         println!("{summary}");
         Ok(())
     }
@@ -495,7 +499,7 @@ fn print_help() {
          counterstrike validate [--path <Half-Life>] [--map <name>]\n  \
          counterstrike report   [--path <Half-Life>] [--map <name>] [--steps <n>] [--out <file>]\n  \
          counterstrike capture  [--path <Half-Life>] [--map <name>] [--out <file>] [--lenient]\n  \
-         counterstrike launch   [--path <Half-Life>] [--map <name>] [--frames <n>]\n\n\
+         counterstrike launch   [--path <Half-Life>] [--map <name>] [--frames <n>] [--out <file>]\n\n\
          半条命安装根必须包含 hl.exe、cstrike/ 与 valve/gfx/palette.lmp。"
     );
 }

@@ -365,15 +365,29 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
     let mut quit_reason = "closed";
     let mut current_size = [WIDTH, HEIGHT];
     let mut last_frame = Instant::now();
+    let mut resize_rebuilds = 0u32;
+    let mut minimized_poll_ticks = 0u32;
+    let mut presented_at_minimize: Option<u32> = None;
+    let mut minimized_presented_frames = 0u32;
+    let mut presented_after_resume = 0u32;
+    let mut resumed_from_minimize = false;
     loop {
         window.pump(&mut quit, &mut inputs)?;
         if quit {
             break;
         }
         if MINIMIZED.with(|m| m.get()) {
+            if presented_at_minimize.is_none() {
+                presented_at_minimize = Some(presented);
+            }
+            minimized_poll_ticks += 1;
             inputs.clear();
             std::thread::yield_now();
             continue;
+        }
+        if let Some(base) = presented_at_minimize.take() {
+            minimized_presented_frames += presented - base;
+            resumed_from_minimize = true;
         }
         let size = CLIENT_SIZE.with(|s| s.get());
         if size != current_size && size[0] > 0 && size[1] > 0 {
@@ -381,6 +395,7 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
                 .attach_swapchain(window.hwnd, size[0], size[1])
                 .map_err(|e| e.to_string())?;
             current_size = size;
+            resize_rebuilds += 1;
             scene3d.view.width = size[0];
             scene3d.view.height = size[1];
             present::update_view(&mut scene3d, camera.0, camera.1, camera.2);
@@ -455,6 +470,10 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
                     triangles = frame.triangles;
                     relit += 1;
                     presented += 1;
+                    if resumed_from_minimize {
+                        presented_after_resume += 1;
+                        resumed_from_minimize = false;
+                    }
                     dirty = false;
                 }
             }
@@ -462,6 +481,10 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
         if dirty {
             renderer.present_scene(&scene3d).map_err(|e| e.to_string())?;
             presented += 1;
+            if resumed_from_minimize {
+                presented_after_resume += 1;
+                resumed_from_minimize = false;
+            }
             dirty = false;
         }
         ticks += 1;
@@ -492,7 +515,7 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
         .unwrap_or_else(|| "null".to_string());
     let snapshot = runtime.snapshot_json();
     Ok(format!(
-        "{{\"command\":\"launch\",\"passed\":true,\"map\":\"{}\",\"window_created\":true,\"present_mode\":\"dxgi-swapchain\",\"width\":{},\"height\":{},\"max_frames\":{},\"ticks\":{},\"presented_frames\":{},\"rendered_frames\":{},\"full_readbacks\":{},\"quit_reason\":\"{}\",\"steps\":{},\"backend\":\"{}\",\"device\":\"{}\",\"draw_calls\":{},\"triangles\":{},\"resident_stats\":{},\"snapshot\":{}}}",
+        "{{\"command\":\"launch\",\"passed\":true,\"map\":\"{}\",\"window_created\":true,\"present_mode\":\"dxgi-swapchain\",\"width\":{},\"height\":{},\"max_frames\":{},\"ticks\":{},\"presented_frames\":{},\"rendered_frames\":{},\"full_readbacks\":{},\"quit_reason\":\"{}\",\"steps\":{},\"backend\":\"{}\",\"device\":\"{}\",\"draw_calls\":{},\"triangles\":{},\"resize_rebuilds\":{},\"minimized_poll_ticks\":{},\"minimized_presented_frames\":{},\"presented_after_resume\":{},\"resident_stats\":{},\"snapshot\":{}}}",
         crate::json_escape(&scene.name),
         current_size[0],
         current_size[1],
@@ -509,6 +532,10 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
         crate::json_escape(&device),
         draw_calls,
         triangles,
+        resize_rebuilds,
+        minimized_poll_ticks,
+        minimized_presented_frames,
+        presented_after_resume,
         stats_json,
         snapshot
     ))
