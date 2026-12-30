@@ -12,7 +12,7 @@
 | 真实地图复核 | 通过 | 三图 `inspect`/`validate` 退出 0 且 `strictly_valid=true`：Italy `source 8528 / accepted 8492 / excluded 36 / objects 164 / models 102 / sky 653 / additive 0 / skyname=green / sky dirs=6`；Havana `13864 / 13852 / 12 / 540 / 242 / 1049 / 60 / hav / 6`；747 `7625 / 7505 / 120 / 155 / 155 / 140 / 0 / backalley / 6`。mode2/4 独立状态使对象数较首轮增加，计入实际材质桶 |
 | 统一权威运行时/时钟 | 通过 | `SessionDescriptor`（内容/场景身份、出生位姿、60 Hz、最大 8 步/帧、viewport、初始输入）驱动 report/capture/launch/acceptance；report 三个入口同摘要，`fixed_consistent=true`、`display_600_consistent=true`；暂停、失焦释放抓取/指针、R 回出生朝向、虚拟 light step 与 f32 位模式 v2 digest 已落地 |
 | GPU 驻留与增量更新 | 通过 | `cs7_gpu_rework` 三个真实 DX12 用例通过：加法在 opaque 后绘制、半透明解析值准确、同深度贴花可叠加且不写深度；同一场景仅改 lightmap 时 `geometry_uploads=1`、`material_updates=1`、`texture_uploads=1`、`lightmap_update_bytes=1024`，重复帧不再上传；新增六方向天空用例验证 +Z 蓝、绕 Y 旋转后中心转 +X 红、仅平移颜色不变、天空区域 object_id=0 且 depth=1。真实 `cs_747 launch --frames 30` 重新生成记录含 `full_readbacks=0` 与驻留计数 |
-| 六方向天空环境 pass | 通过（程序化六色，非 TGA 采样） | Boost `SceneSky` + `sky.hlsl` 反投影全屏三角，新增 `Scene3dSky`/`Scene3d.with_sky`；产品 `present.rs` 跳过天空面几何、启用环境 pass，`cs_italy-60.png` 已验证天空不再被清屏成黑，天空区域由六向环境色覆盖；报告记录 skyname 与六向 TGA 存在性 |
+| 六方向天空环境 pass | 通过（资源平均色，非逐像素采样） | Boost `SceneSky` + `sky.hlsl` 反投影全屏三角，新增 `Scene3dSky`/`Scene3d.with_sky`；产品 `present.rs` 跳过天空面几何、启用环境 pass；资产层解码三个 `skyname` 的六向 TGA 并求平均色供 pass 使用，解码失败才回退默认六色；`cs_italy-60.png` 已验证天空不再被清屏成黑，报告记录 skyname 与六向 TGA 存在性 |
 | 产品验收套件 | 通过 | `cargo test --workspace --features cs-acceptance/dx12` 全绿（含 cs7_gpu_rework 3、gpu_scene 12 等）；修正无 `CS_EVIDENCE_DIR` 时不再强制断言 PNG；`cs-game --features dx12` 新增真实 Win32 `SendMessageW` 用例通过：`WM_SIZE` 800x450、最小化 0x0 不覆盖尺寸、恢复 640x360、`WM_KILLFOCUS`/`WM_SETFOCUS` |
 | 独立发布目录 | 通过（目录 + ZIP 形态） | `scripts/package.mjs` 从 release 二进制生成 `dist/counterstrike-win-x64/`（`counterstrike.exe`、`manifest.json`、`PACKAGE.json`、`SHA256SUMS.txt`、`README.txt`）与 `dist/counterstrike-win-x64.zip`；二进制 SHA256=`e5c53257d2f37307d72b9b9a85bb3057d3cd78eed5f611492600c13e71708499`（1,100,288 字节），ZIP SHA256=`bfa003eaf4bb3709c7d16ce3a053ec07d7b37d01f91a178e8cb80afe6c97f21d`；复制到 `E:\vmz 全栈开发\.acceptance\_tmp\cs7-install-test`、PATH 仅保留 Windows 系统目录且不调用 Cargo 后，`doctor`=0、`capture cs_italy`=0、未知命令退出码=2 |
 | 产品 CLI 反例与外部对照 | 部分通过 | 新增 `projects/bindings/cs-game/tests/cli_contracts.rs` 5 项全绿：未知命令退出 2、缺失安装退出 1、自建截断 BSP 拒绝并报结构错误、缺失安装 capture 非零、help 正常；无 GPU 初始化错误已统一带“DX12 GPU 初始化失败（无可用 GPU、驱动过旧或硬件加速被禁用）”诊断。四外部参考已浅克隆并读取 Xash3D `ref_skybox.c`/`gl_rsurf.c`、TrenchBroom Half-Life FGD、HLSDK Portable/ReHLDS 文件树（见矩阵） |
@@ -26,7 +26,7 @@
 
 ## 未关闭 / 已知边界（不宣称完全通过）
 
-1. **TGA 天空 cubemap 贴图采样未实现**：六方向天空环境 pass、旋转/平移无视差、object id/深度不写已实测通过，但颜色是固定六色程序化值；`skyname` 与六向 TGA 存在性已解析诊断，尚未解码 `gfx/env/*.tga` 并绑定为真实 cubemap，因此 D01–D08 中“缺一方向资源诊断产物夹具”仍只有资产层检查，没有渲染层贴图采样证据。
+1. **TGA 天空 cubemap 逐像素采样未实现**：六方向天空环境 pass、旋转/平移无视差、object id/深度不写已实测通过；本轮已实现六向 TGA 解码并取每方向平均色作为环境颜色（解码失败回退默认六色），但未把 256×256 六向图像作为纹理 cubemap 逐像素采样，因此 D01–D08 中“真实天空图像采样/缺一方向渲染夹具”仍未完全关闭。
 2. **外部兼容项目运行对照**：四项目已完成浅克隆、提交固定与关键文件静态读取（矩阵有记录），但未在本机运行 Xash3D/ReHLDS/TrenchBroom 或与 HLSDK Portable 做动态画面差分，不写成动态通过。
 3. **P01–P10 产品反例夹具**：已补 CLI 反例 5 项（退出码、错误命令、缺失内容、截断 BSP、缺失安装 capture）及真实窗口消息用例；尚未为 P01–P10 每一条建立独立的端到端证据文件（尤其 worker 超时回收、证据缺文件、全清屏、相机/画面步不符的精确步号字段）。
 4. **窗口系统生命周期全流程**：真实 Win32 消息注入已覆盖 `WM_SIZE`/最小化恢复/焦点切换；未在真实裸机进程上自动驱动外部调整窗口尺寸、最小化和失焦后连续呈现帧数的完整 H01–H10 矩阵。
