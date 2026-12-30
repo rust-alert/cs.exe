@@ -12,6 +12,8 @@ use sparkle_harness::{
 use sparkle_harness::scene3d::Scene3dBlend;
 use sparkle_runtime::Runtime;
 
+pub mod evidence;
+
 /// 正式 Harness 适配器：同一份 `CsRuntime` 固定步时钟驱动三维场景。
 pub struct CsHarnessScenario {
     spec: ScenarioSpec,

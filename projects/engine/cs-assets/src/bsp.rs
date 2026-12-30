@@ -298,23 +298,16 @@ pub fn load_bsp(
         ..AssetReport::default()
     };
     if let Some(sky_name) = report.sky_name.clone() {
-        let mut checked = 0usize;
         if let Ok(layout) = resolve_install(install_root_from_map(path)) {
-            for suffix in ["ft", "bk", "lf", "rt", "up", "dn"] {
-                let file = format!("{}{}.tga", sky_name.to_ascii_lowercase(), suffix);
-                let found = layout.cstrike.join("gfx").join("env").join(&file).is_file()
-                    || layout.valve.join("gfx").join("env").join(&file).is_file();
-                if found {
-                    checked += 1;
-                    report.sky_texture_directions_present += 1;
-                } else {
-                    report.missing_resources += 1;
-                    report.issues.push(issue(
-                        usize::MAX,
-                        "missing_sky_texture",
-                        format!("天空资源缺失：gfx/env/{file}"),
-                    ));
-                }
+            let missing = missing_sky_directions(&layout, &sky_name);
+            report.sky_texture_directions_present = 6usize.saturating_sub(missing.len());
+            for file in missing {
+                report.missing_resources += 1;
+                report.issues.push(issue(
+                    usize::MAX,
+                    "missing_sky_texture",
+                    format!("天空资源缺失：gfx/env/{file}"),
+                ));
             }
         } else {
             report.issues.push(issue(
@@ -323,7 +316,6 @@ pub fn load_bsp(
                 format!("无法定位安装根，未核对 skyname={sky_name} 的六向 TGA"),
             ));
         }
-        let _ = checked;
     }
     for failure in wads.failures() {
         report.issues.push(AssetIssue {
@@ -770,6 +762,20 @@ pub fn load_bsp(
         sky_colors,
         sky_atlas,
     })
+}
+
+/// 返回 skyname 缺失的方向文件名（按 ft,bk,lf,rt,up,dn 顺序），供资产校验与诊断共用。
+fn missing_sky_directions(layout: &InstallLayout, sky_name: &str) -> Vec<String> {
+    let mut missing = Vec::new();
+    for suffix in ["ft", "bk", "lf", "rt", "up", "dn"] {
+        let file = format!("{}{}.tga", sky_name.to_ascii_lowercase(), suffix);
+        let found = layout.cstrike.join("gfx").join("env").join(&file).is_file()
+            || layout.valve.join("gfx").join("env").join(&file).is_file();
+        if !found {
+            missing.push(file);
+        }
+    }
+    missing
 }
 
 /// 解码 GoldSrc 六向天空 TGA 并求平均色。当前支持未压缩 24/32 位真彩色；
@@ -1890,5 +1896,40 @@ mod tests {
         assert!(decode_tga_rgba(&tga[..20]).is_none(), "truncated pixel data must fail");
         tga[2] = 10;
         assert!(decode_tga_rgba(&tga).is_none(), "unsupported TGA type must fail explicitly");
+    }
+
+    #[test]
+    fn sky_atlas_requires_all_six_directions_and_reports_missing_name() {
+        let root = std::env::temp_dir().join(format!("cs-sky-{}-{}", std::process::id(), std::thread::current().name().unwrap_or("t").replace("::", "_")));
+        let _ = std::fs::remove_dir_all(&root);
+        let cstrike = root.join("cstrike");
+        let valve = root.join("valve");
+        let env = cstrike.join("gfx").join("env");
+        std::fs::create_dir_all(&env).unwrap();
+        std::fs::create_dir_all(&valve).unwrap();
+        let layout = InstallLayout {
+            root: root.clone(),
+            valve: valve.clone(),
+            cstrike: cstrike.clone(),
+            palette: valve.join("gfx").join("palette.lmp"),
+        };
+        let mut tga = vec![0u8; 18];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&2u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&1u16.to_le_bytes());
+        tga[16] = 24;
+        tga.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+        for side in ["ft", "bk", "lf", "rt", "up"] {
+            std::fs::write(env.join(format!("test{side}.tga")), &tga).unwrap();
+        }
+        assert_eq!(missing_sky_directions(&layout, "test"), vec!["testdn.tga".to_string()]);
+        assert!(load_sky_atlas(&layout, "test").is_none(), "missing one face must not upload a partial atlas");
+        assert!(load_sky_colors(&layout, "test").is_none(), "missing one face must not fabricate average colors");
+        std::fs::write(env.join("testdn.tga"), &tga).unwrap();
+        assert!(missing_sky_directions(&layout, "test").is_empty());
+        let (w, h, rgba) = load_sky_atlas(&layout, "test").expect("all six faces form atlas");
+        assert_eq!((w, h), (12, 1));
+        assert_eq!(rgba.len(), 12 * 4);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
