@@ -147,7 +147,7 @@ fn command_validate(options: &Options) -> Result<(), Failure> {
     let scene = load_scene(&layout, options, true)?;
     scene.validate_strict()?;
     println!(
-        "{{\"command\":\"validate\",\"passed\":true,\"map\":\"{}\",\"objects\":{},\"textures\":{},\"source_faces\":{},\"accepted_faces\":{},\"renderable_meshes\":{},\"unclassified_faces\":{}}}",
+        "{{\"command\":\"validate\",\"exit_code\":0,\"passed\":true,\"map\":\"{}\",\"objects\":{},\"textures\":{},\"source_faces\":{},\"accepted_faces\":{},\"renderable_meshes\":{},\"unclassified_faces\":{}}}",
         json_escape(&scene.name),
         scene.objects.len(),
         scene.textures.len(),
@@ -196,7 +196,7 @@ fn command_report(options: &Options) -> Result<(), Failure> {
 
     let passed = scene.asset_report.is_strictly_valid() && fixed_consistent && display_consistent;
     let json = format!(
-        "{{\"command\":\"report\",\"passed\":{},\"map\":{},\"session\":{},\"runtime\":{{\"fixed_steps\":{},\"fixed_consistent\":{},\"fixed_digest\":\"{}\",\"display_600_consistent\":{},\"display_digests\":[\"{}\",\"{}\",\"{}\"]}}}}",
+        "{{\"command\":\"report\",\"exit_code\":0,\"passed\":{},\"map\":{},\"session\":{},\"runtime\":{{\"fixed_steps\":{},\"fixed_consistent\":{},\"fixed_digest\":\"{}\",\"display_600_consistent\":{},\"display_digests\":[\"{}\",\"{}\",\"{}\"]}}}}",
         passed,
         scene.report_json(),
         descriptor_json(&descriptor),
@@ -251,7 +251,9 @@ fn command_capture(options: &Options) -> Result<(), Failure> {
             present::DEFAULT_CAPTURE_HEIGHT,
         )
         .map_err(Failure::Asset)?;
+        let camera_step = runtime.steps_committed();
         let captured = present::render_scene(&scene3d).map_err(Failure::Asset)?;
+        let frame_step = runtime.steps_committed();
         let out = options
             .out
             .clone()
@@ -259,10 +261,12 @@ fn command_capture(options: &Options) -> Result<(), Failure> {
         let capture_json = present::write_capture(&out, &captured).map_err(Failure::Asset)?;
         let manifest_path = out.with_extension("capture.json");
         let manifest = format!(
-            "{{\"command\":\"capture\",\"passed\":true,\"map\":\"{}\",\"session\":{},\"step\":{},\"light_step\":{},\"digest\":\"{}\",\"scene\":{},\"capture\":{}}}",
+            "{{\"command\":\"capture\",\"exit_code\":0,\"passed\":true,\"map\":\"{}\",\"session\":{},\"step\":{},\"camera_step\":{},\"frame_step\":{},\"light_step\":{},\"digest\":\"{}\",\"scene\":{},\"capture\":{}}}",
             json_escape(&scene.name),
             descriptor_json(&descriptor),
             runtime.steps_committed(),
+            camera_step,
+            frame_step,
             state.light_step(),
             json_escape(&runtime.digest()),
             scene.report_json(),
