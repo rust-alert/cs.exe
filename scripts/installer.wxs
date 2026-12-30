@@ -1,0 +1,32 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="CounterStrike CS7" Manufacturer="CounterStrike" Version="1.0.0" UpgradeCode="{3D0B1D4E-5A2A-4C09-9F5E-5C8E1A7D0100}" Scope="perMachine" Language="1033">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of CounterStrike CS7 is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="CounterStrike">
+        <Component Id="MainExe" Guid="{A8F1C6A1-7E50-4B7D-9F22-1D9B4E77C001}">
+          <File Id="CounterStrikeExe" Name="counterstrike.exe" Source="dist\counterstrike-win-x64\counterstrike.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="Manifest" Guid="{A8F1C6A1-7E50-4B7D-9F22-1D9B4E77C002}">
+          <File Id="ManifestJson" Name="manifest.json" Source="dist\counterstrike-win-x64\manifest.json" KeyPath="yes" />
+        </Component>
+        <Component Id="PackageInfo" Guid="{A8F1C6A1-7E50-4B7D-9F22-1D9B4E77C003}">
+          <File Id="PackageJson" Name="PACKAGE.json" Source="dist\counterstrike-win-x64\PACKAGE.json" KeyPath="yes" />
+        </Component>
+        <Component Id="Readme" Guid="{A8F1C6A1-7E50-4B7D-9F22-1D9B4E77C004}">
+          <File Id="ReadmeTxt" Name="README.txt" Source="dist\counterstrike-win-x64\README.txt" KeyPath="yes" />
+        </Component>
+        <Component Id="Sums" Guid="{A8F1C6A1-7E50-4B7D-9F22-1D9B4E77C005}">
+          <File Id="Sha256Sums" Name="SHA256SUMS.txt" Source="dist\counterstrike-win-x64\SHA256SUMS.txt" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main" Title="CounterStrike CS7" Level="1">
+      <ComponentRef Id="MainExe" />
+      <ComponentRef Id="Manifest" />
+      <ComponentRef Id="PackageInfo" />
+      <ComponentRef Id="Readme" />
+      <ComponentRef Id="Sums" />
+    </Feature>
+  </Package>
+</Wix>
