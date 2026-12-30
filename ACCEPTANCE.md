@@ -1,6 +1,6 @@
 # CounterStrike CS7 第二轮架构验收报告（2026-12-30）
 
-本轮按已批准 CS7 整改计划完成可执行部分并在第二位提交上重新实测。当前 Boost `dev` 提交 `14bf703682a3d40ad59761d60643b0e80df81ae7`（在 `8677056f` 之上为 DX12 天空 pass 绑定六面纹理图集），产品固定到同一完整 SHA。最新天空/交付证据目录：`E:\spark 花火引擎\.acceptance\cs7-sky`；首轮证据仍在 `E:\spark 花火引擎\.acceptance\cs7`（未覆盖），旧 `cs-evidence`/`cs-capture` 不作为本轮数值。
+本轮按已批准 CS7 整改计划完成可执行部分并在第二位提交上重新实测。当前 Boost `dev` 提交 `cb62a0cf410a73f42063e96ded70fb39a3d497c1`（在 `14bf70368` 六向天空图集之上修复 DX12 交换链原地 `ResizeBuffers`，避免 `WM_SIZE` 时重复创建同一 HWND 交换链失败），产品固定到同一完整 SHA。最新天空/交付证据目录：`E:\spark 花火引擎\.acceptance\cs7-sky`；首轮证据仍在 `E:\spark 花火引擎\.acceptance\cs7`（未覆盖），旧 `cs-evidence`/`cs-capture` 不作为本轮数值。
 
 ## 已实测通过
 
@@ -15,8 +15,9 @@
 | 六方向天空环境 pass | 通过 | Boost `SceneSky`/`sky.hlsl` 反投影全屏三角支持六面水平图集（+X,-X,+Y,-Y,+Z,-Z）与颜色回退；产品 `present.rs` 跳过天空面几何、启用环境 pass；资产层解码三个 `skyname` 的六向 256×256 TGA 组成 1536×256 RGBA8 图集并计算平均色回退；新增 `cs7_six_face_sky_atlas_samples_direction_tiles_and_rejects_bad_shape` 验证 +Z 面为洋红、绕 Y 旋转后 +X 面为红、非 6:1 图集被拒绝；`cs_italy-60.png` 天空区域已是真实天空贴图（不再清屏为黑） |
 | 产品验收套件 | 通过 | `cargo test --workspace --features cs-acceptance/dx12` 全绿（含 cs7_gpu_rework 4、gpu_scene 12、p_contracts 10、cs-assets 13 等）；修正无 `CS_EVIDENCE_DIR` 时不再强制断言 PNG；`cs-game --features dx12` 覆盖真实 Win32 `SendMessageW`（`WM_SIZE` 800x450、最小化 0x0 不覆盖尺寸、恢复 640x360、`WM_KILLFOCUS`/`WM_SETFOCUS`）；新增 `cs-acceptance::evidence` 规则库与 `p_contracts` 10 个正反例（退出码不一致/失败报 0、零断言、未执行场景、Headless 开窗、worker 超时未回收、证据缺失/空文件、全清屏、缺材质靠非黑像素放行、相机与画面步号不符报精确 `camera_step`/step、缺 diff 报告），通过时写出 `p-contracts/Pxx/report.json` |
 | 六向缺面回退反例 | 通过（加载、诊断、进程截图） | 单元层：`sky_atlas_requires_all_six_directions_and_reports_missing_name` 放 5 面 TGA 精确报 `testdn.tga`，不生成局部图集/平均色。端到端：`scripts/verify-missing-sky.mjs` 在临时安装用 junction 接入真实 `valve`、`maps`、WAD 与 `gfx/env` 其余文件，仅漏 `greendn.tga`，调用最新发布二进制：`inspect --lenient` 退出 0 且 `missing_resources=1`、`sky_texture_directions_present=5`、issue 精确含 `greendn.tga`；`validate` 与严格 `capture` 均退出 1（`missing=1`）；`capture --lenient` 退出 0，报告同样记 `missing_resources=1`/方向 5，并生成 `cs_italy-fallback.png`，截图天空区域为默认蓝灰回退色、墙地模型正常绘制 |
-| 独立发布目录 | 通过（目录 + ZIP 形态） | `scripts/package.mjs` 从 release 二进制生成 `dist/counterstrike-win-x64/`（`counterstrike.exe`、`manifest.json`、`PACKAGE.json`、`SHA256SUMS.txt`、`README.txt`）与 `dist/counterstrike-win-x64.zip`；二进制 SHA256=`ac92bccba51f6f21c7efa6596d4b9366e6d2eb452d43d3c5443486e5a497522a`（1,127,424 字节），ZIP SHA256=`608a8bd9d38e1c95fe08f03a62e9bb9ca196e37d805913f1f43ef2944dbeb756`（含 `--lenient` 捕获回退与真实六向 TGA 图集采样）。新增 `scripts/verify-install.mjs` 自动化：解压 ZIP 到 `E:\spark 花火引擎\.acceptance\cs7-install-verify`，PATH 仅 `C:\Windows\System32;C:\Windows`，cwd 在解压目录；实测 `sha256_matches_manifest`、`doctor`、`capture --map cs_italy --out`、未知命令退出 2、缺失安装退出 1、`--help`、`cs_italy`/`cs_747` 两轮 `launch --frames 2` 全部通过，报告 `verify-report.json` |
-| 产品 CLI 反例与外部对照 | 部分通过 | 新增 `projects/bindings/cs-game/tests/cli_contracts.rs` 5 项全绿：未知命令退出 2、缺失安装退出 1、自建截断 BSP 拒绝并报结构错误、缺失安装 capture 非零、help 正常；无 GPU 初始化错误已统一带“DX12 GPU 初始化失败（无可用 GPU、驱动过旧或硬件加速被禁用）”诊断。四外部参考已浅克隆并读取 Xash3D `ref_skybox.c`/`gl_rsurf.c`、TrenchBroom Half-Life FGD、HLSDK Portable/ReHLDS 文件树（见矩阵） |
+| 独立发布目录 | 通过（目录 + ZIP 形态） | `scripts/package.mjs` 从 release 二进制生成 `dist/counterstrike-win-x64/`（`counterstrike.exe`、`manifest.json`、`PACKAGE.json`、`SHA256SUMS.txt`、`README.txt`）与 `dist/counterstrike-win-x64.zip`；二进制 SHA256=`9cd7049ae71053a5af03bd2659a4d3896224051f438ff9e249a8228a4c453837`（1,128,448 字节），ZIP SHA256=`d909f2388b0dc0fa98e75409bdce119ae22d1e5b999b448a9edfef61702ddbd3`（Boost `cb62a0cf` 原地交换链 resize 修复后重建）。新增 `scripts/verify-install.mjs` 自动化：解压 ZIP 到 `E:\spark 花火引擎\.acceptance\cs7-install-verify`，PATH 仅 `C:\Windows\System32;C:\Windows`，cwd 在解压目录；实测 `sha256_matches_manifest`、`doctor`、`capture --map cs_italy --out`、未知命令退出 2、缺失安装退出 1、`--help`、`cs_italy`/`cs_747` 两轮 `launch --frames 2` 全部通过，报告 `verify-report.json` |
+| 产品 CLI 反例与外部对照 | 部分通过 | `projects/bindings/cs-game/tests/cli_contracts.rs` 5 项全绿：未知命令退出 2、缺失安装退出 1、自建截断 BSP 拒绝并报结构错误、缺失安装 capture 非零、help 正常；无 GPU 初始化错误已统一带“DX12 GPU 初始化失败（无可用 GPU、驱动过旧或硬件加速被禁用）”诊断。四外部参考已浅克隆并读取 Xash3D `ref_skybox.c`/`gl_rsurf.c`、TrenchBroom Half-Life FGD、HLSDK Portable/ReHLDS 文件树（见矩阵） |
+| 外部窗口生命周期（进程级） | 通过（两轮实例） | 新增 `scripts/verify-window-lifecycle.ps1`（`pnpm run verify:window`）：启动发布二进制交互式 `launch --map cs_italy` 不限定帧数，经 `EnumWindows` 按 `CounterStrikeWindow` 类找真实产品窗口（避免命中控制台窗口），外部执行 `SetWindowPos` 改变客户区 960x540→884x521、`PostMessage WM_KILLFOCUS/WM_SETFOCUS`、`ShowWindow(SW_MINIMIZE)`（确认 `IsIconic=true` 且进程存活）、`ShowWindow(SW_RESTORE)`（确认恢复且存活）、`PostMessage WM_CLOSE` 后进程退出码 0；连续两轮独立进程均通过，报告 `verify-window.json`。修复前该流程在 resize 后因同 HWND 二次建链退出 1，Boost 已改为原地 resize 并新增 64x48→80x60 `present_scene` 契约通过 |
 
 ## 关键证据文件
 
@@ -24,6 +25,7 @@
 - `E:\spark 花火引擎\.acceptance\cs7-sky\cs_italy-60.png`：天空区域显示 `green` 六向 TGA 图集中的真实云层贴图（非程序化纯色）；Havana/747 重新捕获通过。
 - `E:\spark 花火引擎\.acceptance\cs7-install-verify\verify-report.json`：最新 ZIP 解压后脱离源码/PATH/Cargo 的自动化报告（含 `italy.png`）。
 - `E:\spark 花火引擎\.acceptance\cs7-missing-sky\verify-missing-sky.json` 与 `cs_italy-fallback.png`：仅缺 `greendn.tga` 的真实 `cs_italy` 进程级 strict 拒绝 / lenient 回退截图证据。
+- `E:\spark 花火引擎\.acceptance\cs7-window-lifecycle\verify-window.json`：两轮真实进程外部窗口 resize/失焦/最小化/恢复/关闭验证报告。
 - 运行 `CS_EVIDENCE_DIR=E:\spark 花火引擎\.acceptance\cs7-sky\evidence-current cargo test -p cs-acceptance --test p_contracts --test gpu_scene --test lifecycle` 生成当前 `p-contracts/`、`gpu/`、`lifecycle/` 证据。
 - `E:\spark 花火引擎\.acceptance\cs7\harness\`：首轮标准 Harness 证据（历史保留，不作为当前修订证明）。
 - `E:\vmz 全栈开发\.acceptance\_tmp\cs7-install-test\`：独立发布目录脱离源码/PATH/Cargo 的冒烟输出。
@@ -32,5 +34,5 @@
 
 1. **外部兼容项目运行对照**：四项目已完成浅克隆、提交固定与关键文件静态读取（矩阵有记录），但未在本机运行 Xash3D/ReHLDS/TrenchBroom 或与 HLSDK Portable 做动态画面差分，不写成动态通过。
 2. **P01–P10 产品反例夹具**：`cs-acceptance::evidence` 规则与 `p_contracts` 10 项正反例测试已通过并写 `report.json`；尚未把每条规则接到对应真实产品进程（如 GUI 进程窗口枚举、worker 子进程超时、真实相机步号回读）的端到端证据链。
-3. **窗口系统生命周期全流程**：真实 Win32 消息注入已覆盖 `WM_SIZE`/最小化恢复/焦点切换，发布包脚本已自动跑两轮 `launch`；未在真实裸机进程上自动驱动外部 ResizeWindow/Minimize、失焦后连续呈现帧数的完整 H01–H10 矩阵。
+3. **窗口系统生命周期全流程**：外部进程已实测真实窗口 resize（修复交换链/驻留视图尺寸更新）、外部焦点消息、最小化/恢复存活、关闭退出 0 及两轮进程隔离；尚未对最小化期间提交计数（零 `Present`）和恢复后像素连续性做帧级取证，H01–H10 不是全部独立命名用例外覆。
 4. **安装器形态与 GPU 缺失实测**：当前提供独立目录与 ZIP 发布包及校验清单，不是 MSI/NSIS 安装程序；无 GPU 诊断错误文本已接入，但没有在禁用 GPU 的环境完成进程级退出码实测。

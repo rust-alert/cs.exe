@@ -16,6 +16,7 @@
         "package": "node scripts/package.mjs",
         "verify:install": "node scripts/verify-install.mjs",
         "verify:missing-sky": "node scripts/verify-missing-sky.mjs",
+        "verify:window": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-window-lifecycle.ps1",
         "check": "cargo metadata --offline --locked --format-version 1 && cargo check --workspace --locked && cargo test --workspace --locked"
     }
 }

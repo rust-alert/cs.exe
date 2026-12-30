@@ -9,7 +9,7 @@
 | ReHLDS | 服务端运行时参考 | 浅克隆提交 `8305936010ccd038af7665a17527df5c53965f58`；tree 检索未发现客户端天空/材质渲染文件 | 仅确认服务端定位，不覆盖客户端渲染对照 |
 | HLSDK Portable | `const.h` 渲染常量与客户端实体公开语义参考 | 浅克隆 `FWGS/hlsdk-portable`，提交 `1db250cfe37e5c4ade9405b236de33ce1db6d17e`；tree 确认 `common/const.h`、`cl_dll/entity.cpp`、`cl_dll/hl/hl_baseentity.cpp` 存在 | 仅核到文件身份与本机独立解析；未拷贝源码 |
 | TrenchBroom | Half-Life FGD 的 `skyname` / `rendermode` 字段语义参考 | 浅克隆提交 `77c5b70941202f7ac8d1c0d47111de3bc63296aa`；读取 `HalfLife.fgd`：`rendermode` 0 Normal / 1 Color / 2 Texture / 3 Glow / 4 Solid / 5 Additive，`renderamt` 1..255，`func_illusionary` 使用 RenderFields；`GameConfig.cfg` 指向 `gfx/palette.lmp` | 已对照字段枚举；未运行编辑器 |
-| Boost `sparkle-renderer`（`dev` `14bf703682a3d40ad59761d60643b0e80df81ae7`） | 正式三维场景渲染、DX12 驻留、生成捕获 PNG、六方向天空图集 pass | 本机 DX12 测试与真实地图启动/捕获；产品固定到该修订 | 通过；`cs-game` 正式依赖树不再含 `sparkle-harness` |
+| Boost `sparkle-renderer`（`dev` `cb62a0cf410a73f42063e96ded70fb39a3d497c1`） | 正式三维场景渲染、DX12 驻留、生成捕获 PNG、六方向天空图集 pass、同 HWND 交换链原地 resize | 本机 DX12 测试与真实地图启动/捕获、外部窗口 resize 生命周期；产品固定到该修订 | 通过；`present_scene` 尺寸变更契约与窗口脚本通过；`cs-game` 正式依赖树不再含 `sparkle-harness` |
 | Boost `sparkle-harness` | 仅作为验收测试驱动和只读观察（`Dx12Scene3dRenderer::render` 显式读回用于逐像素断言） | `cs-acceptance` 的 `dx12` 特性使用；不在 `cs-game` 正式依赖闭包 | 通过；launch 走 `present_scene`，`full_readbacks=0` |
 | CounterStrike 产品运行时 `cs-runtime` | 唯一权威会话、60 Hz 固定步、暂停/失焦/退出/重开 | 单元测试、report、capture、launch、桌面窗口共用 `SessionDescriptor` + `CsRuntime` | 通过（见 ACCEPTANCE.md 实测数据） |
 
