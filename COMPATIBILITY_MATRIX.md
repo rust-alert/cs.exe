@@ -5,10 +5,10 @@
 | 对象 | 本轮用途 | 实际对照范围 | 结论/边界 |
 |---|---|---|---|
 | Valve Half-Life SDK（`common/const.h`、`common/bspfile.h`、客户端实体渲染公开语义） | GoldSrc BSP 结构、`dmodel_t`、`TEX_SPECIAL`、`rendermode`、`RenderMod` 常量、sky/触发材质语义 | 按公开结构定义独立重写 Rust 解析；未拷贝 SDK 源码；本机真实 `cs_italy`/`cs_havana`/`cs_747` 内容交叉核对 | `dmodel_t` 64 字节；`rendermode=5` 为加法；`TEX_SPECIAL` 仅 sky 与触发/液体类工具；三图结构校验通过 |
-| Xash3D FWGS | 行为参考（模型/实体/天空/透明消费思路） | 本轮未在本机拉取源码或运行，不以该项目作为验收 oracle | 未对照，仅保留为后续人工复核项 |
-| ReHLDS | 行为参考 | 未拉取、未运行 | 未对照 |
-| HLSDK Portable | 行为参考 | 未拉取、未运行 | 未对照 |
-| TrenchBroom | 行为参考（实体/天空间编辑语义） | 未拉取、未运行 | 未对照 |
+| Xash3D FWGS | 天空 cubemap 投影与表面材质参考（只读源码，不拷入产品） | 浅克隆 `E:\.acceptance\_refs\xash3d`，提交 `563c445fe5862524f71f11ad2f66f8563700ded1`；读取 `ref/common/ref_skybox.c` 的六面方向/轴选择与 s,t 投影（`r_skyTexOrder`、`vec_to_st`、`R_SkyboxAxisFromDir`、`R_SkyboxProject`）及 `ref/gl/gl_rsurf.c` 的 `SURF_DRAWSKY` 与 `kRenderTrans*` 分支 | 已对照源码行为；未运行该引擎，不作为自动 oracle |
+| ReHLDS | 服务端运行时参考 | 浅克隆提交 `8305936010ccd038af7665a17527df5c53965f58`；tree 检索未发现客户端天空/材质渲染文件 | 仅确认服务端定位，不覆盖客户端渲染对照 |
+| HLSDK Portable | `const.h` 渲染常量与客户端实体公开语义参考 | 浅克隆 `FWGS/hlsdk-portable`，提交 `1db250cfe37e5c4ade9405b236de33ce1db6d17e`；tree 确认 `common/const.h`、`cl_dll/entity.cpp`、`cl_dll/hl/hl_baseentity.cpp` 存在 | 仅核到文件身份与本机独立解析；未拷贝源码 |
+| TrenchBroom | Half-Life FGD 的 `skyname` / `rendermode` 字段语义参考 | 浅克隆提交 `77c5b70941202f7ac8d1c0d47111de3bc63296aa`；读取 `HalfLife.fgd`：`rendermode` 0 Normal / 1 Color / 2 Texture / 3 Glow / 4 Solid / 5 Additive，`renderamt` 1..255，`func_illusionary` 使用 RenderFields；`GameConfig.cfg` 指向 `gfx/palette.lmp` | 已对照字段枚举；未运行编辑器 |
 | Boost `sparkle-renderer`（`dev` `8677056f8b3f3429a4a62f54450fcfb75b7e1fb7`） | 正式三维场景渲染、DX12 驻留、生成捕获 PNG、六方向天空 pass | 本机 DX12 测试与真实地图启动/捕获；产品固定到该修订 | 通过；`cs-game` 正式依赖树不再含 `sparkle-harness` |
 | Boost `sparkle-harness` | 仅作为验收测试驱动和只读观察（`Dx12Scene3dRenderer::render` 显式读回用于逐像素断言） | `cs-acceptance` 的 `dx12` 特性使用；不在 `cs-game` 正式依赖闭包 | 通过；launch 走 `present_scene`，`full_readbacks=0` |
 | CounterStrike 产品运行时 `cs-runtime` | 唯一权威会话、60 Hz 固定步、暂停/失焦/退出/重开 | 单元测试、report、capture、launch、桌面窗口共用 `SessionDescriptor` + `CsRuntime` | 通过（见 ACCEPTANCE.md 实测数据） |

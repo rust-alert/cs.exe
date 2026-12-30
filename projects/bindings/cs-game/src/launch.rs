@@ -324,7 +324,8 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
         return Err("scene has no renderable objects".to_string());
     }
     let window = Window::create(&format!("CounterStrike — {}", scene.name))?;
-    let mut renderer = Dx12Scene3dRenderer::new().map_err(|e| e.to_string())?;
+    let mut renderer = Dx12Scene3dRenderer::new()
+        .map_err(|e| format!("DX12 GPU 初始化失败（无可用 GPU、驱动过旧或硬件加速被禁用）：{e}"))?;
     renderer
         .attach_swapchain(window.hwnd, WIDTH, HEIGHT)
         .map_err(|e| e.to_string())?;

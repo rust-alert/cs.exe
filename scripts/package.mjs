@@ -4,6 +4,7 @@
  * 用法：cargo build --release -p cs-game --features dx12 --locked
  *       node scripts/package.mjs [--out <dir>]
  */
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -51,4 +52,22 @@ writeFileSync(
         "      counterstrike.exe capture --path <Half-Life 安装根> --map cs_italy --out italy.png\n" +
         "SHA256 见 SHA256SUMS.txt 与 manifest.json。\n",
 );
-console.log(JSON.stringify({ out, sha256, bytes: bytes.length, binary: staged }));
+let zipPath = null;
+let zipSha256 = null;
+if (process.platform === "win32") {
+    zipPath = path.join(path.dirname(out), `${path.basename(out)}.zip`);
+    const script =
+        "Compress-Archive -Path (Join-Path $env:CS_PACK_DIR '*') -DestinationPath $env:CS_PACK_ZIP -Force";
+    const result = spawnSync(
+        "powershell",
+        ["-NoProfile", "-NonInteractive", "-Command", script],
+        { env: { ...process.env, CS_PACK_DIR: out, CS_PACK_ZIP: zipPath }, encoding: "utf8" },
+    );
+    if (result.status === 0 && existsSync(zipPath)) {
+        zipSha256 = createHash("sha256").update(readFileSync(zipPath)).digest("hex");
+        writeFileSync(path.join(out, "PACKAGE.json"), JSON.stringify({ zip: path.basename(zipPath), zipSha256 }, null, 2) + "\n");
+    } else {
+        zipPath = null;
+    }
+}
+console.log(JSON.stringify({ out, sha256, bytes: bytes.length, binary: staged, zip: zipPath, zipSha256 }));

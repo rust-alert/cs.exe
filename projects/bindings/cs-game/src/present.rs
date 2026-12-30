@@ -354,7 +354,8 @@ pub struct CapturedFrame {
 }
 
 pub fn render_scene(scene: &Scene3d) -> Result<CapturedFrame, String> {
-    let mut renderer = Dx12Scene3dRenderer::new().map_err(|e| e.to_string())?;
+    let mut renderer = Dx12Scene3dRenderer::new()
+        .map_err(|e| format!("DX12 GPU 初始化失败（无可用 GPU、驱动过旧或硬件加速被禁用）：{e}"))?;
     render_with(&mut renderer, scene)
 }
 
