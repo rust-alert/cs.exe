@@ -20,6 +20,8 @@
         "verify:h-matrix": "node scripts/verify-h-matrix.mjs",
         "package:msi": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-msi.ps1",
         "verify:msi": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-msi.ps1",
+        "verify:external-reference": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-external-reference.ps1",
+        "verify:no-gpu": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-no-gpu.ps1",
         "check": "cargo metadata --offline --locked --format-version 1 && cargo check --workspace --locked && cargo test --workspace --locked"
     }
 }
