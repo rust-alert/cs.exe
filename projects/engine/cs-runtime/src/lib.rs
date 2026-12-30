@@ -27,33 +27,151 @@ pub const KEY_DOWN: KeyCode = 40;
 pub const KEY_LEFT: KeyCode = 37;
 pub const KEY_RIGHT: KeyCode = 39;
 
+/// 唯一会话描述：内容/场景身份、出生位姿、时钟、视口与初始输入。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionDescriptor {
+    pub content_identity: String,
+    pub scene_identity: String,
+    pub spawn_eye: Vec3,
+    pub spawn_yaw_rad: f32,
+    pub spawn_pitch_rad: f32,
+    pub fixed_hz: u32,
+    pub max_steps_per_frame: u32,
+    pub viewport_width: u32,
+    pub viewport_height: u32,
+    pub initial_grab: bool,
+    pub initial_paused: bool,
+    pub initial_input: Vec<(u64, InputEventKind)>,
+}
+
+impl SessionDescriptor {
+    pub fn new(
+        content_identity: impl Into<String>,
+        scene_identity: impl Into<String>,
+        spawn_eye: Vec3,
+        spawn_yaw_rad: f32,
+        viewport_width: u32,
+        viewport_height: u32,
+    ) -> Self {
+        Self {
+            content_identity: content_identity.into(),
+            scene_identity: scene_identity.into(),
+            spawn_eye,
+            spawn_yaw_rad,
+            spawn_pitch_rad: 0.0,
+            fixed_hz: 60,
+            max_steps_per_frame: 8,
+            viewport_width,
+            viewport_height,
+            initial_grab: false,
+            initial_paused: false,
+            initial_input: Vec::new(),
+        }
+    }
+
+    pub fn with_pitch(mut self, pitch_rad: f32) -> Self {
+        self.spawn_pitch_rad = pitch_rad;
+        self
+    }
+
+    pub fn with_initial_grab(mut self, grab: bool) -> Self {
+        self.initial_grab = grab;
+        self
+    }
+
+    pub fn with_initial_paused(mut self, paused: bool) -> Self {
+        self.initial_paused = paused;
+        self
+    }
+
+    pub fn with_initial_input(mut self, input: Vec<(u64, InputEventKind)>) -> Self {
+        self.initial_input = input;
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), RuntimeError> {
+        if self.content_identity.is_empty() || self.scene_identity.is_empty() {
+            return Err(RuntimeError::Failed(
+                "session descriptor requires content and scene identity".into(),
+            ));
+        }
+        if self.fixed_hz != 60 {
+            return Err(RuntimeError::Failed(format!(
+                "session descriptor requires 60 Hz fixed steps, got {}",
+                self.fixed_hz
+            )));
+        }
+        if self.max_steps_per_frame == 0 {
+            return Err(RuntimeError::Failed(
+                "session descriptor max_steps_per_frame must be non-zero".into(),
+            ));
+        }
+        if self.viewport_width == 0 || self.viewport_height == 0 {
+            return Err(RuntimeError::Failed(
+                "session descriptor viewport must be non-zero".into(),
+            ));
+        }
+        if !self.spawn_eye.to_array().iter().all(|v| v.is_finite())
+            || !self.spawn_yaw_rad.is_finite()
+            || !self.spawn_pitch_rad.is_finite()
+        {
+            return Err(RuntimeError::Failed(
+                "session descriptor spawn pose must be finite".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 权威照明时刻：由逻辑步推导，6 步 = 0.1 秒，不读取墙钟。
+pub const LIGHT_STEPS_PER_TICK: u64 = 6;
+
+pub fn light_step_for_logical_step(step: u64) -> u64 {
+    step / LIGHT_STEPS_PER_TICK
+}
+
 /// 相机与生命周期权威状态。
 #[derive(Debug, Clone, PartialEq)]
 pub struct CsState {
     pub spawn_eye: [f32; 3],
+    pub spawn_yaw_rad: f32,
+    pub spawn_pitch_rad: f32,
     pub eye: [f32; 3],
     pub yaw_rad: f32,
     pub pitch_rad: f32,
     pub grab: bool,
+    pub paused: bool,
     pub exit_requested: bool,
     pub input_capture_events: u64,
     pub processed_steps: u64,
-    last_pointer: Option<(f32, f32)>,
+    /// 最近一次权威指针位置；未抓取时也随输入更新。
+    pub pointer: Option<[f32; 2]>,
 }
 
 impl CsState {
     pub fn new(spawn_eye: Vec3) -> Self {
         Self {
             spawn_eye: spawn_eye.to_array(),
+            spawn_yaw_rad: 0.0,
+            spawn_pitch_rad: 0.0,
             eye: spawn_eye.to_array(),
             yaw_rad: 0.0,
             pitch_rad: 0.0,
             grab: false,
+            paused: false,
             exit_requested: false,
             input_capture_events: 0,
             processed_steps: 0,
-            last_pointer: None,
+            pointer: None,
         }
+    }
+
+    pub fn light_step(&self) -> u64 {
+        light_step_for_logical_step(self.processed_steps)
+    }
+
+    pub fn light_time_seconds(&self) -> f32 {
+        self.light_step() as f32 * 0.1
     }
 
     pub fn eye(&self) -> Vec3 {
@@ -74,18 +192,30 @@ impl CsState {
         self.forward().cross(Vec3::new(0.0, 1.0, 0.0)).normalized()
     }
 
+    /// 精确位模式的权威摘要；十进制展示不参与相等判定。
     pub fn digest(&self) -> String {
         format!(
-            "eye=[{:.4},{:.4},{:.4}] yaw={:.5} pitch={:.5} grab={} exit={} captures={} steps={}",
-            self.eye[0],
-            self.eye[1],
-            self.eye[2],
-            self.yaw_rad,
-            self.pitch_rad,
+            "v2 eye=[{:08x},{:08x},{:08x}] yaw={:08x} pitch={:08x} spawn_eye=[{:08x},{:08x},{:08x}] spawn_yaw={:08x} spawn_pitch={:08x} grab={} paused={} exit={} captures={} steps={} pointer={} light_step={}",
+            self.eye[0].to_bits(),
+            self.eye[1].to_bits(),
+            self.eye[2].to_bits(),
+            self.yaw_rad.to_bits(),
+            self.pitch_rad.to_bits(),
+            self.spawn_eye[0].to_bits(),
+            self.spawn_eye[1].to_bits(),
+            self.spawn_eye[2].to_bits(),
+            self.spawn_yaw_rad.to_bits(),
+            self.spawn_pitch_rad.to_bits(),
             self.grab,
+            self.paused,
             self.exit_requested,
             self.input_capture_events,
-            self.processed_steps
+            self.processed_steps,
+            match self.pointer {
+                Some([x, y]) => format!("[{:08x},{:08x}]", x.to_bits(), y.to_bits()),
+                None => "none".to_string(),
+            },
+            self.light_step()
         )
     }
 
@@ -97,23 +227,23 @@ impl CsState {
         if input.pressed.contains(&KEY_TAB) || input.pointer_down.contains(&0) {
             self.grab = !self.grab;
             if self.grab {
-                self.last_pointer = Some((input.pointer_x, input.pointer_y));
+                self.pointer = Some([input.pointer_x, input.pointer_y]);
             }
             self.input_capture_events += 1;
         }
         if input.pressed.contains(&KEY_R) {
             self.eye = self.spawn_eye;
-            self.yaw_rad = 0.0;
-            self.pitch_rad = 0.0;
+            self.yaw_rad = self.spawn_yaw_rad;
+            self.pitch_rad = self.spawn_pitch_rad;
         }
-        let pointer_delta = match self.last_pointer {
-            Some((px, py)) if self.grab => {
+        let pointer_delta = match self.pointer {
+            Some([px, py]) if self.grab => {
                 let d = (input.pointer_x - px, input.pointer_y - py);
-                self.last_pointer = Some((input.pointer_x, input.pointer_y));
+                self.pointer = Some([input.pointer_x, input.pointer_y]);
                 d
             }
             _ => {
-                self.last_pointer = Some((input.pointer_x, input.pointer_y));
+                self.pointer = Some([input.pointer_x, input.pointer_y]);
                 (0.0, 0.0)
             }
         };
@@ -170,6 +300,7 @@ impl CsState {
 /// 消费 Sparkle Runtime 的 CounterStrike 产品运行时。
 pub struct CsRuntime {
     runtime: Runtime,
+    descriptor: SessionDescriptor,
 }
 
 impl CsRuntime {
@@ -177,15 +308,39 @@ impl CsRuntime {
         Self::new_with_yaw(spawn_eye, 0.0)
     }
 
-    /// 以地图出生朝向创建运行时；初始朝向仍由 `CsState.yaw_rad` 唯一保存。
+    /// 以地图出生朝向创建兼容入口；正式四个宿主入口使用 `from_descriptor`。
     pub fn new_with_yaw(spawn_eye: Vec3, spawn_yaw_rad: f32) -> Result<Self, RuntimeError> {
-        Ok(Self {
-            runtime: build_runtime_with_yaw(spawn_eye, spawn_yaw_rad)?,
-        })
+        Self::from_descriptor(SessionDescriptor::new(
+            "counterstrike",
+            "anonymous-scene",
+            spawn_eye,
+            spawn_yaw_rad,
+            1280,
+            720,
+        ))
     }
 
-    pub fn from_runtime(runtime: Runtime) -> Self {
-        Self { runtime }
+    pub fn from_descriptor(descriptor: SessionDescriptor) -> Result<Self, RuntimeError> {
+        descriptor.validate()?;
+        let mut runtime = Runtime::with_clock(descriptor.fixed_hz, descriptor.max_steps_per_frame)
+            .map_err(RuntimeError::Clock)?;
+        let mut state = CsState::new(descriptor.spawn_eye);
+        state.spawn_yaw_rad = descriptor.spawn_yaw_rad;
+        state.spawn_pitch_rad = descriptor.spawn_pitch_rad;
+        state.yaw_rad = descriptor.spawn_yaw_rad;
+        state.pitch_rad = descriptor.spawn_pitch_rad;
+        state.grab = descriptor.initial_grab;
+        state.paused = descriptor.initial_paused;
+        runtime.world_mut().resources.insert(state);
+        runtime.add_system_fn("cs.authority", |world: &mut World| advance_authority(world));
+        for (step, kind) in &descriptor.initial_input {
+            runtime.push_input_at_step(*step, kind.clone())?;
+        }
+        Ok(Self { runtime, descriptor })
+    }
+
+    pub fn descriptor(&self) -> &SessionDescriptor {
+        &self.descriptor
     }
 
     pub fn runtime(&self) -> &Runtime {
@@ -194,6 +349,33 @@ impl CsRuntime {
 
     pub fn runtime_mut(&mut self) -> &mut Runtime {
         &mut self.runtime
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if let Some(state) = self.runtime.world_mut().resources.get_mut::<CsState>() {
+            state.paused = paused;
+        }
+    }
+
+    /// 失焦时释放鼠标抓取与指针状态；已按住的键由宿主补发释放事件。
+    pub fn release_focus(&mut self) {
+        if let Some(state) = self.runtime.world_mut().resources.get_mut::<CsState>() {
+            state.grab = false;
+            state.pointer = None;
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.state().is_some_and(|state| state.paused)
+    }
+
+    /// 当前逻辑步对应的照明 tick；不依赖任何墙钟或 GPU 负载。
+    pub fn light_step(&self) -> u64 {
+        self.state().map(CsState::light_step).unwrap_or(0)
+    }
+
+    pub fn light_time_seconds(&self) -> f32 {
+        self.state().map(CsState::light_time_seconds).unwrap_or(0.0)
     }
 
     pub fn state(&self) -> Option<&CsState> {
@@ -218,6 +400,10 @@ impl CsRuntime {
     }
 
     pub fn run_frame(&mut self, dt_nanos: u64) -> Result<FrameReport, RuntimeError> {
+        if self.paused() {
+            // Paused authority freezes logical steps, lighting and camera; the visual frame still advances.
+            return self.runtime.frame(0);
+        }
         self.runtime.frame(dt_nanos)
     }
 
@@ -271,15 +457,18 @@ impl CsRuntime {
         let mut out = String::new();
         let _ = write!(
             out,
-            "{{\"eye\":[{:.6},{:.6},{:.6}],\"yaw\":{:.6},\"pitch\":{:.6},\"grab\":{},\"exit\":{},\"steps\":{}}}",
+            "{{\"eye\":[{:.6},{:.6},{:.6}],\"yaw\":{:.6},\"pitch\":{:.6},\"grab\":{},\"paused\":{},\"exit\":{},\"steps\":{},\"light_step\":{},\"light_time_seconds\":{:.6}}}",
             s.eye[0],
             s.eye[1],
             s.eye[2],
             s.yaw_rad,
             s.pitch_rad,
             s.grab,
+            s.paused,
             s.exit_requested,
-            s.processed_steps
+            s.processed_steps,
+            s.light_step(),
+            s.light_time_seconds()
         );
         out
     }
@@ -294,12 +483,13 @@ pub fn build_runtime_with_yaw(
     spawn_eye: Vec3,
     spawn_yaw_rad: f32,
 ) -> Result<Runtime, RuntimeError> {
-    let mut runtime = Runtime::with_clock(60, 8).map_err(RuntimeError::Clock)?;
-    let mut state = CsState::new(spawn_eye);
-    state.yaw_rad = spawn_yaw_rad;
-    runtime.world_mut().resources.insert(state);
-    runtime.add_system_fn("cs.authority", |world: &mut World| advance_authority(world));
-    Ok(runtime)
+    let runtime = CsRuntime::new_with_yaw(spawn_eye, spawn_yaw_rad)?;
+    Ok(runtime.runtime)
+}
+
+pub fn build_runtime_from_descriptor(descriptor: SessionDescriptor) -> Result<Runtime, RuntimeError> {
+    let runtime = CsRuntime::from_descriptor(descriptor)?;
+    Ok(runtime.runtime)
 }
 
 fn advance_authority(world: &mut World) {

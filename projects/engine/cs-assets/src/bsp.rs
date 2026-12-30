@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-use cs_types::{Aabb, AssetError, AssetIssue, AssetReport, MeshVertex, TextureKind, Vec3};
+use cs_types::{Aabb, AssetError, AssetIssue, AssetReport, MaterialKind, MeshVertex, TextureKind, Vec3};
 
 use crate::{
     install::resolve_install,
@@ -153,7 +153,16 @@ pub fn light_style_intensity(style: u8, time_seconds: f32) -> f32 {
 
 #[derive(Debug, Clone)]
 pub struct MapMesh {
-    pub texture_index: usize,
+    /// 世界/实体模型索引（0 为世界模型）。
+    pub source_model: usize,
+    /// 刷子实体类名（世界模型为 `worldspawn`）。
+    pub entity_class: String,
+    /// 纹理资产索引；天空材质没有实体纹理。
+    pub texture_index: Option<usize>,
+    /// 材质使用层，不等同于纹理自身类别。
+    pub material: MaterialKind,
+    /// 材质不透明度（加法混合来自实体 `renderamt`）。
+    pub opacity: f32,
     pub vertices: Arc<[MeshVertex]>,
     /// 默认时刻（t=0）的合成显示光照图。
     pub lightmap: Option<MapLightmap>,
@@ -188,10 +197,29 @@ struct Face {
     lightofs: i32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct BspModel {
     mins: [f32; 3],
     maxs: [f32; 3],
+    origin: [f32; 3],
+    headnode: [i32; 4],
+    visleafs: i32,
+    firstface: i32,
+    numfaces: i32,
+}
+
+#[derive(Debug, Clone, Default)]
+struct MapEntity {
+    classname: String,
+    properties: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct BucketKey {
+    texture: Option<String>,
+    material: MaterialKind,
+    opacity: u32,
+    source_model: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -220,6 +248,8 @@ pub fn load_bsp(
 
     let lumps = parse_lumps(&data)?;
     let entities = lump_str(&data, lumps[0])?;
+    let parsed_entities = parse_entities(&entities);
+    let entity_by_model = entity_model_map(&parsed_entities);
     if let Ok(layout) = resolve_install(install_root_from_map(path)) {
         let wad_names = parse_entity_wads(&entities);
         load_named_wads(wads, &layout, &wad_names, palette)?;
@@ -254,6 +284,8 @@ pub fn load_bsp(
 
     let mut report = AssetReport {
         source_faces: faces.len(),
+        models: models.len(),
+        entity_models: models.len().saturating_sub(1),
         ..AssetReport::default()
     };
     for failure in wads.failures() {
@@ -264,13 +296,81 @@ pub fn load_bsp(
         });
     }
 
+    // 每个源面只归属一个 BSP 模型；模型区间最多覆盖一次面。模型之外的孤儿面显式排除。
+    let mut face_owner = vec![usize::MAX; faces.len()];
+    for (model_index, model) in models.iter().enumerate() {
+        if model.firstface < 0 || model.numfaces < 0 {
+            report.issues.push(AssetIssue {
+                face_index: None,
+                code: "invalid_model_range".to_string(),
+                message: format!("模型 {model_index} 面区间为负"),
+            });
+            continue;
+        }
+        let start = model.firstface as usize;
+        let end = start.saturating_add(model.numfaces as usize).min(faces.len());
+        if start > faces.len() || end.saturating_sub(start) != model.numfaces as usize {
+            report.issues.push(AssetIssue {
+                face_index: None,
+                code: "invalid_model_range".to_string(),
+                message: format!("模型 {model_index} 面区间越界"),
+            });
+        }
+        for owner in &mut face_owner[start.min(faces.len())..end] {
+            if *owner == usize::MAX {
+                *owner = model_index;
+            }
+        }
+    }
+
     let mut buckets: Vec<Vec<MeshVertex>> = Vec::new();
     let mut bucket_faces: Vec<Vec<usize>> = Vec::new();
     let mut bucket_atlases: Vec<LightAtlas> = Vec::new();
+        let mut bucket_meta: Vec<(usize, String, Option<usize>, MaterialKind, f32)> = Vec::new();
+    let mut bucket_index: HashMap<BucketKey, usize> = HashMap::new();
     let mut tex_index: HashMap<String, usize> = HashMap::new();
     let mut map_textures: Vec<MapTexture> = Vec::new();
 
     for (face_index, face) in faces.iter().enumerate() {
+        let source_model = face_owner[face_index];
+        let mut entity_class = "worldspawn".to_string();
+        let mut material_override: Option<(MaterialKind, f32)> = None;
+        if source_model == usize::MAX {
+            report.excluded_faces += 1;
+            report.issues.push(issue(
+                face_index,
+                "orphan_face",
+                "源面不属于任何 BSP 模型",
+            ));
+            continue;
+        } else if source_model > 0 {
+            let Some(entity) = entity_by_model.get(&source_model) else {
+                report.excluded_faces += 1;
+                report.issues.push(issue(
+                    face_index,
+                    "unowned_model_face",
+                    format!("模型 {source_model} 没有对应刷子实体"),
+                ));
+                continue;
+            };
+            entity_class = entity.classname.clone();
+            let render_mode = entity
+                .properties
+                .get("rendermode")
+                .and_then(|value| value.trim().parse::<i32>().ok())
+                .unwrap_or(0);
+            if entity.classname == "func_illusionary" && render_mode == 5 {
+                let amount = entity
+                    .properties
+                    .get("renderamt")
+                    .and_then(|value| value.trim().parse::<f32>().ok())
+                    .unwrap_or(255.0)
+                    .clamp(0.0, 255.0);
+                material_override = Some((MaterialKind::Additive, amount / 255.0));
+            }
+            // 其他刷子实体（func_wall、func_door 等）仍是地图建筑本体的一部分，
+            // 保留为独立模型对象并继续按贴图判定 Opaque/Masked，不能当世界灰模丢弃。
+        }
         if face.numedges < 3 || face.numedges as usize > 4096 {
             report.invalid_references += 1;
             report.issues.push(issue(
@@ -308,6 +408,59 @@ pub fn load_bsp(
                 .push(issue(face_index, "invalid_miptex", "miptex 下标越界"));
             continue;
         };
+        // 普通刷子实体（墙、门框等）与 worldspawn 按贴图合批，避免把整张地图拆成
+        // 数百次绘制；只有显式特殊材质的实体模型保留独立对象身份。
+        let object_model = if material_override.is_some() { source_model } else { 0 };
+        if is_sky_texture(&tex_name) && material_override.is_none() {
+            let face_vertices = match collect_face_vertices(*face, *ti, &vertices_gs, &edges, &surfedges) {
+                Ok(v) => v,
+                Err(message) => {
+                    report.invalid_references += 1;
+                    report
+                        .issues
+                        .push(issue(face_index, "invalid_face_reference", message));
+                    continue;
+                }
+            };
+            if face_vertices.len() < 3 {
+                report.invalid_references += 1;
+                report
+                    .issues
+                    .push(issue(face_index, "degenerate_face", "有效顶点少于 3"));
+                continue;
+            }
+            let key = BucketKey {
+                texture: None,
+                material: MaterialKind::Sky,
+                opacity: u32::MAX,
+                source_model: object_model,
+            };
+            let bucket = bucket_slot(
+                key,
+                (object_model, entity_class.clone(), None, MaterialKind::Sky, 1.0),
+                &mut bucket_index,
+                &mut bucket_meta,
+                &mut buckets,
+                &mut bucket_faces,
+                &mut bucket_atlases,
+            );
+            let normal = face_normal(*plane, face.side != 0);
+            for i in 1..face_vertices.len() - 1 {
+                for v in [&face_vertices[0], &face_vertices[i], &face_vertices[i + 1]] {
+                    buckets[bucket].push(MeshVertex {
+                        position: v.pos.to_array(),
+                        normal: normal.to_array(),
+                        uv: [v.coord.s / 64.0, 1.0 - v.coord.t / 64.0],
+                        lightmap_uv: [0.5, 0.5],
+                        color: [1.0, 1.0, 1.0],
+                    });
+                }
+            }
+            report.accepted_faces += 1;
+            report.sky_faces += 1;
+            bucket_faces[bucket].push(face_index);
+            continue;
+        }
         if tex_name.is_empty() || is_tool_texture(&tex_name) {
             report.excluded_faces += 1;
             report.issues.push(issue(
@@ -345,17 +498,35 @@ pub fn load_bsp(
                 kind: wad_tex.kind,
                 source_wad: wad_tex.source_wad.clone(),
             });
-            buckets.push(Vec::new());
-            bucket_faces.push(Vec::new());
-            bucket_atlases.push(LightAtlas::new());
             idx
         });
+        let (material, opacity) = material_override.unwrap_or((
+            if wad_tex.kind == TextureKind::Masked {
+                MaterialKind::Masked
+            } else {
+                MaterialKind::Opaque
+            },
+            1.0,
+        ));
+        let key = BucketKey {
+            texture: Some(wad_tex.name.clone()),
+            material,
+            opacity: (opacity * 255.0).round() as u32,
+            source_model: object_model,
+        };
+        let bucket = bucket_slot(
+            key,
+            (object_model, entity_class.clone(), Some(tex_i), material, opacity),
+            &mut bucket_index,
+            &mut bucket_meta,
+            &mut buckets,
+            &mut bucket_faces,
+            &mut bucket_atlases,
+        );
 
         let mut face_vertices = match collect_face_vertices(
             *face,
             *ti,
-            *plane,
-            &wad_tex,
             &vertices_gs,
             &edges,
             &surfedges,
@@ -386,11 +557,11 @@ pub fn load_bsp(
         let (rect_w, rect_h, atlas_x, atlas_y) = if let Some(bounds) = atlas_bounds {
             let w = bounds.width as u32;
             let h = bounds.height as u32;
-            let (x, y) = bucket_atlases[tex_i].alloc(w, h);
+            let (x, y) = bucket_atlases[bucket].alloc(w, h);
             let style_block = (w as usize) * (h as usize) * 3;
             let style_count = light.style_count;
             for (slot, &style) in face.styles[..style_count].iter().enumerate() {
-                bucket_atlases[tex_i].write_lightmap(
+                bucket_atlases[bucket].write_lightmap(
                     style,
                     x,
                     y,
@@ -402,8 +573,8 @@ pub fn load_bsp(
             }
             (w, h, x, y)
         } else {
-            let (x, y) = bucket_atlases[tex_i].alloc(1, 1);
-            bucket_atlases[tex_i].write_white(0, x, y);
+            let (x, y) = bucket_atlases[bucket].alloc(1, 1);
+            bucket_atlases[bucket].write_white(0, x, y);
             (1, 1, x, y)
         };
         for vertex in &mut face_vertices {
@@ -423,14 +594,17 @@ pub fn load_bsp(
             ));
         }
         report.accepted_faces += 1;
-        bucket_faces[tex_i].push(face_index);
+        if material == MaterialKind::Additive {
+            report.additive_faces += 1;
+        }
+        bucket_faces[bucket].push(face_index);
 
         let normal = face_normal(*plane, face.side != 0);
         let face_positions: Vec<Vec3> = face_vertices.iter().map(|v| v.pos).collect();
         let face_bounds = bounds_of(&face_positions);
         for i in 1..face_vertices.len() - 1 {
             for v in [&face_vertices[0], &face_vertices[i], &face_vertices[i + 1]] {
-                buckets[tex_i].push(MeshVertex {
+                buckets[bucket].push(MeshVertex {
                     position: v.pos.to_array(),
                     normal: normal.to_array(),
                     uv: [
@@ -457,7 +631,7 @@ pub fn load_bsp(
 
     let mut meshes = Vec::new();
     let mut bounds: Option<Aabb> = None;
-    for (i, verts) in buckets.into_iter().enumerate() {
+    for (i, (verts, meta)) in buckets.into_iter().zip(bucket_meta.into_iter()).enumerate() {
         if verts.is_empty() {
             continue;
         }
@@ -496,8 +670,13 @@ pub fn load_bsp(
         } else {
             None
         };
+        let (source_model, entity_class, texture_index, material, opacity) = meta;
         meshes.push(MapMesh {
-            texture_index: i,
+            source_model,
+            entity_class,
+            texture_index,
+            material,
+            opacity,
             vertices: Arc::from(verts),
             lightmap,
             lightmap_animation,
@@ -685,12 +864,30 @@ fn expose_channel(value: f32) -> f32 {
     (value.clamp(0.0, 1.0).powf(1.0 / DISPLAY_GAMMA) * EXPOSURE).clamp(0.0, 1.0)
 }
 
+#[allow(clippy::type_complexity)]
+fn bucket_slot(
+    key: BucketKey,
+    meta: (usize, String, Option<usize>, MaterialKind, f32),
+    index: &mut HashMap<BucketKey, usize>,
+    meta_list: &mut Vec<(usize, String, Option<usize>, MaterialKind, f32)>,
+    buckets: &mut Vec<Vec<MeshVertex>>,
+    bucket_faces: &mut Vec<Vec<usize>>,
+    bucket_atlases: &mut Vec<LightAtlas>,
+) -> usize {
+    *index.entry(key).or_insert_with(|| {
+        let slot = buckets.len();
+        meta_list.push(meta);
+        buckets.push(Vec::new());
+        bucket_faces.push(Vec::new());
+        bucket_atlases.push(LightAtlas::new());
+        slot
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_face_vertices(
     face: Face,
     ti: TexInfo,
-    _plane: [f32; 4],
-    tex: &crate::wad::WadTexture,
     vertices_gs: &[[f32; 3]],
     edges: &[[u16; 2]],
     surfedges: &[i32],
@@ -721,7 +918,6 @@ fn collect_face_vertices(
             light_color: [1.0, 1.0, 1.0],
         });
     }
-    let _ = tex;
     Ok(out)
 }
 
@@ -870,8 +1066,12 @@ fn face_normal(plane: [f32; 4], flip: bool) -> Vec3 {
 fn is_tool_texture(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "sky" | "clip" | "aaatrigger" | "null" | "origin"
+        "clip" | "aaatrigger" | "null" | "origin"
     )
+}
+
+fn is_sky_texture(name: &str) -> bool {
+    name.eq_ignore_ascii_case("sky")
 }
 
 fn parse_lumps(data: &[u8]) -> Result<[Lump; 15], AssetError> {
@@ -1055,26 +1255,72 @@ fn parse_surfedges(data: &[u8], lump: Lump) -> Result<Vec<i32>, AssetError> {
 
 fn parse_models(data: &[u8], lump: Lump) -> Result<Vec<BspModel>, AssetError> {
     let bytes = lump_bytes(data, lump)?;
-    let stride = 48;
+    // GoldSrc dmodel_t 固定 64 字节：
+    // mins/maxs/origin 各 12 字节，headnode[4] 16 字节，visleafs/firstface/numfaces 各 4 字节。
+    let stride = 64;
     let mut out = Vec::with_capacity(bytes.len() / stride);
     for chunk in bytes.chunks(stride) {
-        if chunk.len() < 24 {
-            break;
+        if chunk.len() < stride {
+            return Err(AssetError::format(format!(
+                "BSP models lump 长度 {} 不是 64 的整数倍",
+                bytes.len()
+            )));
         }
+        let f = |o: usize| f32::from_le_bytes(chunk[o..o + 4].try_into().unwrap());
+        let i = |o: usize| i32::from_le_bytes(chunk[o..o + 4].try_into().unwrap());
         out.push(BspModel {
-            mins: [
-                f32::from_le_bytes(chunk[0..4].try_into().unwrap()),
-                f32::from_le_bytes(chunk[4..8].try_into().unwrap()),
-                f32::from_le_bytes(chunk[8..12].try_into().unwrap()),
-            ],
-            maxs: [
-                f32::from_le_bytes(chunk[12..16].try_into().unwrap()),
-                f32::from_le_bytes(chunk[16..20].try_into().unwrap()),
-                f32::from_le_bytes(chunk[20..24].try_into().unwrap()),
-            ],
+            mins: [f(0), f(4), f(8)],
+            maxs: [f(12), f(16), f(20)],
+            origin: [f(24), f(28), f(32)],
+            headnode: [i(36), i(40), i(44), i(48)],
+            visleafs: i(52),
+            firstface: i(56),
+            numfaces: i(60),
         });
     }
     Ok(out)
+}
+
+fn parse_entities(entities: &str) -> Vec<MapEntity> {
+    let mut out = Vec::new();
+    for block in entities.split('{').skip(1) {
+        let body = block.split('}').next().unwrap_or(block);
+        let mut entity = MapEntity::default();
+        for line in body.lines() {
+            let parts: Vec<&str> = line.split('"').collect();
+            if parts.len() >= 4 {
+                let key = parts[1].trim().to_ascii_lowercase();
+                let value = parts[3].to_string();
+                if key == "classname" {
+                    entity.classname = value.to_ascii_lowercase();
+                } else {
+                    entity.properties.insert(key, value);
+                }
+            }
+        }
+        if !entity.classname.is_empty() {
+            out.push(entity);
+        }
+    }
+    out
+}
+
+fn entity_model_map(entities: &[MapEntity]) -> HashMap<usize, MapEntity> {
+    let mut out = HashMap::new();
+    for entity in entities {
+        let Some(model) = entity.properties.get("model") else {
+            continue;
+        };
+        let Some(index) = model.trim().strip_prefix('*') else {
+            continue;
+        };
+        if let Ok(index) = index.parse::<usize>() {
+            if index > 0 {
+                out.entry(index).or_insert_with(|| entity.clone());
+            }
+        }
+    }
+    out
 }
 
 fn parse_entity_wads(entities: &str) -> Vec<String> {
@@ -1226,10 +1472,12 @@ mod tests {
         }
         lumps[13] = surfedges;
 
-        let mut models = vec![0u8; 48];
+        let mut models = vec![0u8; 64];
         for (i, v) in [0.0f32, 0.0, 0.0, 32.0, 32.0, 32.0].iter().enumerate() {
             models[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
+        models[56..60].copy_from_slice(&0i32.to_le_bytes());
+        models[60..64].copy_from_slice(&1i32.to_le_bytes());
         lumps[14] = models;
 
         let header_len = 4 + 15 * 8;
@@ -1279,16 +1527,7 @@ mod tests {
             styles: [0, 255, 255, 255],
             lightofs: -1,
         };
-        let verts = collect_face_vertices(
-            face,
-            ti,
-            [0.0, 0.0, 1.0, 0.0],
-            &tex,
-            &verts_gs,
-            &edges,
-            &surfedges,
-        )
-        .unwrap();
+        let verts = collect_face_vertices(face, ti, &verts_gs, &edges, &surfedges).unwrap();
         let light = sample_face_light(face, &[], &verts, &tex);
         assert!(light.fullbright);
         // Raw UVs: s goes 0..1024 and width is 32, so u is 32 (not wrapped back to 0).

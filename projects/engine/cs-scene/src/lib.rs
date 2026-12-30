@@ -6,7 +6,7 @@
 use std::{fmt::Write as _, sync::Arc};
 
 use cs_assets::{
-    AssetError, AssetReport, LoadedMap, MapLightmapAnimation, MapTexture, MeshVertex, TextureKind,
+    AssetError, AssetReport, LoadedMap, MapLightmapAnimation, MapTexture, MaterialKind, MeshVertex, TextureKind,
     Vec3,
 };
 
@@ -74,8 +74,15 @@ pub struct SceneLightmap {
 pub struct SceneObject {
     pub id: SceneObjectId,
     pub mesh_index: usize,
-    pub texture_asset: AssetId,
-    pub texture_use: SceneObjectId,
+    pub source_model: usize,
+    pub entity_class: String,
+    /// 材质使用层；资产身份、使用身份与材质语义彼此分离。
+    pub material: MaterialKind,
+    /// 材质不透明度（0..=1），加法混合来自实体 `renderamt/255`。
+    pub opacity: f32,
+    /// 纹理资产身份；天空材质没有实体纹理。
+    pub texture_asset: Option<AssetId>,
+    pub texture_use: Option<SceneObjectId>,
     pub revision: u64,
     pub transform: Transform,
     pub vertices: Arc<[MeshVertex]>,
@@ -107,17 +114,27 @@ impl Scene {
             .iter()
             .enumerate()
             .map(|(mesh_index, mesh)| {
-                let tex = &textures[mesh.texture_index];
+                let texture = mesh.texture_index.map(|index| &textures[index]);
                 SceneObject {
                     id: SceneObjectId(stable_id(&[
                         map.name.as_bytes(),
                         b"object",
                         &mesh_index.to_le_bytes(),
-                        &tex.asset_id.0.to_le_bytes(),
+                        &mesh.texture_index.map(|i| i as u64).unwrap_or(u64::MAX).to_le_bytes(),
+                        &(mesh.source_model as u64).to_le_bytes(),
+                        mesh.material.as_str().as_bytes(),
                     ])),
                     mesh_index,
-                    texture_asset: tex.asset_id,
-                    texture_use: tex.scene_use_id,
+                    source_model: mesh.source_model,
+                    entity_class: mesh.entity_class.clone(),
+                    material: mesh.material,
+                    opacity: if mesh.material == MaterialKind::Additive {
+                        mesh.opacity
+                    } else {
+                        1.0
+                    },
+                    texture_asset: texture.map(|tex| tex.asset_id),
+                    texture_use: texture.map(|tex| tex.scene_use_id),
                     revision: mesh.revision,
                     transform: Transform::IDENTITY,
                     vertices: Arc::clone(&mesh.vertices),
@@ -173,6 +190,89 @@ impl Scene {
                 self.asset_report.invalid_references
             )));
         }
+        let known_textures: std::collections::HashSet<AssetId> =
+            self.textures.iter().map(|tex| tex.asset_id).collect();
+        let use_by_asset: std::collections::HashMap<AssetId, SceneObjectId> = self
+            .textures
+            .iter()
+            .map(|tex| (tex.asset_id, tex.scene_use_id))
+            .collect();
+        let mut seen_faces = std::collections::HashSet::new();
+        for object in &self.objects {
+            if object.vertices.is_empty() || object.vertices.len() % 3 != 0 {
+                return Err(AssetError::strict(format!(
+                    "对象 {:016x} 不是有效三角形列表",
+                    object.id.0
+                )));
+            }
+            if !object.local_aabb.is_valid()
+                || !object
+                    .vertices
+                    .iter()
+                    .all(|v| v.position.iter().all(|c| c.is_finite()))
+            {
+                return Err(AssetError::strict(format!(
+                    "对象 {:016x} 含非有限几何数据",
+                    object.id.0
+                )));
+            }
+            if !object.opacity.is_finite() || !(0.0..=1.0).contains(&object.opacity) {
+                return Err(AssetError::strict(format!(
+                    "对象 {:016x} 材质不透明度非法",
+                    object.id.0
+                )));
+            }
+            match (object.material, object.texture_asset) {
+                (MaterialKind::Sky, None) => {
+                    if object.texture_use.is_some() {
+                        return Err(AssetError::strict("天空对象不应引用纹理使用"));
+                    }
+                }
+                (MaterialKind::Sky, Some(_)) => {
+                    return Err(AssetError::strict("天空材质不应绑定实体纹理"));
+                }
+                (_, Some(asset)) => {
+                    if !known_textures.contains(&asset) {
+                        return Err(AssetError::strict(format!(
+                            "对象 {:016x} 引用不存在的纹理资产",
+                            object.id.0
+                        )));
+                    }
+                    if object.texture_use != use_by_asset.get(&asset).copied() {
+                        return Err(AssetError::strict(format!(
+                            "对象 {:016x} 纹理使用身份与资产不匹配",
+                            object.id.0
+                        )));
+                    }
+                }
+                (_, None) => {
+                    return Err(AssetError::strict(format!(
+                        "对象 {:016x} 缺少纹理资产",
+                        object.id.0
+                    )));
+                }
+            }
+            for &face in &object.face_indices {
+                if face >= self.asset_report.source_faces {
+                    return Err(AssetError::strict(format!(
+                        "对象 {:016x} 引用越界源面 {face}",
+                        object.id.0
+                    )));
+                }
+                if !seen_faces.insert(face) {
+                    return Err(AssetError::strict(format!(
+                        "源面 {face} 被多个绘制对象重复归属"
+                    )));
+                }
+            }
+        }
+        if seen_faces.len() > self.asset_report.accepted_faces {
+            return Err(AssetError::strict(format!(
+                "已归属源面 {} 超过 accepted {}",
+                seen_faces.len(),
+                self.asset_report.accepted_faces
+            )));
+        }
         Ok(())
     }
 
@@ -219,13 +319,21 @@ impl Scene {
             if i > 0 {
                 s.push(',');
             }
+            let texture = match obj.texture_asset {
+                Some(asset) => format!("\"{:016x}\"", asset.0),
+                None => "null".to_string(),
+            };
             let _ = write!(
                 s,
-                "{{\"id\":\"{:016x}\",\"mesh\":{},\"vertices\":{},\"texture\":\"{:016x}\",\"faces\":{},\"bounds\":{{\"min\":[{:.3},{:.3},{:.3}],\"max\":[{:.3},{:.3},{:.3}]}}}}",
+                "{{\"id\":\"{:016x}\",\"mesh\":{},\"model\":{},\"entity_class\":\"{}\",\"material\":\"{}\",\"opacity\":{:.6},\"vertices\":{},\"texture\":{},\"faces\":{},\"bounds\":{{\"min\":[{:.3},{:.3},{:.3}],\"max\":[{:.3},{:.3},{:.3}]}}}}",
                 obj.id.0,
                 obj.mesh_index,
+                obj.source_model,
+                json_escape(&obj.entity_class),
+                obj.material.as_str(),
+                obj.opacity,
                 obj.vertices.len(),
-                obj.texture_asset.0,
+                texture,
                 obj.face_indices.len(),
                 obj.local_aabb.min.x,
                 obj.local_aabb.min.y,
@@ -240,7 +348,7 @@ impl Scene {
         let r = &self.asset_report;
         let _ = write!(
             s,
-            "\"source_faces\":{},\"accepted_faces\":{},\"excluded_faces\":{},\"missing_resources\":{},\"unsupported_features\":{},\"invalid_references\":{},\"renderable_meshes\":{},\"fullbright_faces\":{},\"unclassified_faces\":{},\"complete\":{},\"strictly_valid\":{}",
+            "\"source_faces\":{},\"accepted_faces\":{},\"excluded_faces\":{},\"missing_resources\":{},\"unsupported_features\":{},\"invalid_references\":{},\"renderable_meshes\":{},\"fullbright_faces\":{},\"sky_faces\":{},\"additive_faces\":{},\"models\":{},\"entity_models\":{},\"unclassified_faces\":{},\"complete\":{},\"strictly_valid\":{}",
             r.source_faces,
             r.accepted_faces,
             r.excluded_faces,
@@ -249,6 +357,10 @@ impl Scene {
             r.invalid_references,
             r.renderable_meshes,
             r.fullbright_faces,
+            r.sky_faces,
+            r.additive_faces,
+            r.models,
+            r.entity_models,
             r.unclassified_faces(),
             r.is_complete(),
             r.is_strictly_valid()

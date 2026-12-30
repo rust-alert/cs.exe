@@ -11,10 +11,10 @@ use std::time::Instant;
 
 use cs_runtime::{
     CsRuntime, KEY_A, KEY_D, KEY_DOWN, KEY_ESCAPE, KEY_LCTRL, KEY_LEFT, KEY_LSHIFT, KEY_R,
-    KEY_RIGHT, KEY_S, KEY_SPACE, KEY_TAB, KEY_UP, KEY_W,
+    KEY_RIGHT, KEY_S, KEY_SPACE, KEY_TAB, KEY_UP, KEY_W, SessionDescriptor,
 };
 use cs_scene::Scene;
-use sparkle_harness::{Dx12Scene3dRenderer, Scene3dRenderer};
+use sparkle_renderer::scene3d::{Dx12Scene3dRenderer, Scene3dRenderer};
 
 use crate::present;
 
@@ -105,7 +105,6 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleHandleW(name: *const u16) -> Handle;
-    fn Sleep(ms: u32);
 }
 
 #[derive(Clone, Copy)]
@@ -117,10 +116,15 @@ enum RawInput {
 thread_local! {
     static QUEUE: RefCell<Vec<RawInput>> = const { RefCell::new(Vec::new()) };
     static PAINT_DIRTY: Cell<bool> = const { Cell::new(false) };
+    static CLIENT_SIZE: Cell<[u32; 2]> = const { Cell::new([WIDTH, HEIGHT]) };
+    static MINIMIZED: Cell<bool> = const { Cell::new(false) };
+    static FOCUS_LOST: Cell<bool> = const { Cell::new(false) };
 }
 
 const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
+const WM_SETFOCUS: u32 = 0x0007;
+const WM_KILLFOCUS: u32 = 0x0008;
 const WM_PAINT: u32 = 0x000F;
 const WM_CLOSE: u32 = 0x0010;
 const WM_KEYDOWN: u32 = 0x0100;
@@ -155,7 +159,23 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_SIZE => {
+            let width = (lparam & 0xffff) as u16 as u32;
+            let height = ((lparam >> 16) & 0xffff) as u16 as u32;
+            if wparam == 1 || width == 0 || height == 0 {
+                MINIMIZED.with(|m| m.set(true));
+            } else {
+                MINIMIZED.with(|m| m.set(false));
+                CLIENT_SIZE.with(|size| size.set([width, height]));
+            }
             PAINT_DIRTY.with(|d| d.set(true));
+            0
+        }
+        WM_SETFOCUS => {
+            FOCUS_LOST.with(|lost| lost.set(false));
+            0
+        }
+        WM_KILLFOCUS => {
+            FOCUS_LOST.with(|lost| lost.set(true));
             0
         }
         WM_KEYDOWN => {
@@ -307,9 +327,21 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
     renderer
         .attach_swapchain(window.hwnd, WIDTH, HEIGHT)
         .map_err(|e| e.to_string())?;
+    let descriptor = SessionDescriptor::new(
+        format!(
+            "{}:{}:{}",
+            scene.name, scene.asset_report.source_faces, scene.asset_report.renderable_meshes
+        ),
+        scene.digest(),
+        scene.spawn_eye,
+        scene.spawn_yaw_rad,
+        WIDTH,
+        HEIGHT,
+    );
     let mut runtime =
-        CsRuntime::new_with_yaw(scene.spawn_eye, scene.spawn_yaw_rad).map_err(|e| e.to_string())?;
-    let mut camera = (scene.spawn_eye, scene.spawn_yaw_rad, 0.0f32);
+        CsRuntime::from_descriptor(descriptor).map_err(|e| e.to_string())?;
+    let state0 = runtime.state().cloned().ok_or_else(|| "runtime missing state".to_string())?;
+    let mut camera = (state0.eye(), state0.yaw_rad, state0.pitch_rad);
     let mut scene3d =
         present::scene_to_scene3d_view(scene, camera.0, camera.1, camera.2, WIDTH, HEIGHT)?;
     // First present renders on the GPU and flips the swap chain; the window path
@@ -320,8 +352,7 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
     let mut draw_calls = first.draw_calls;
     let mut triangles = first.triangles;
     let animated_lights = present::scene_has_animated_lightmaps(scene);
-    let light_clock = Instant::now();
-    let mut light_step = 0i64;
+    let mut light_step = runtime.light_step() as i64;
 
     let mut quit = false;
     let mut inputs = Vec::new();
@@ -330,13 +361,46 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
     let mut relit = 1u32;
     let mut dirty = false;
     let mut quit_reason = "closed";
+    let mut current_size = [WIDTH, HEIGHT];
+    let mut last_frame = Instant::now();
     loop {
         window.pump(&mut quit, &mut inputs)?;
         if quit {
             break;
         }
+        if MINIMIZED.with(|m| m.get()) {
+            inputs.clear();
+            std::thread::yield_now();
+            continue;
+        }
+        let size = CLIENT_SIZE.with(|s| s.get());
+        if size != current_size && size[0] > 0 && size[1] > 0 {
+            renderer
+                .attach_swapchain(window.hwnd, size[0], size[1])
+                .map_err(|e| e.to_string())?;
+            current_size = size;
+            scene3d.view.width = size[0];
+            scene3d.view.height = size[1];
+            present::update_view(&mut scene3d, camera.0, camera.1, camera.2);
+            dirty = true;
+        }
         if PAINT_DIRTY.with(|d| d.replace(false)) {
             dirty = true;
+        }
+        if FOCUS_LOST.with(|lost| lost.replace(false)) {
+            let next_step = runtime.steps_committed() + 1;
+            for key in [
+                0x57u16, 0x41, 0x53, 0x44, 0x10, 0xA0, 0xA2, 0xA4, 0x20, 0x09, 0x1B, 0x52, 0x45,
+                0x46, 0x31, 0x32, 0x33, 0x34,
+            ] {
+                if let Some(code) = map_key(key) {
+                    runtime
+                        .queue_key(next_step, code, false)
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            runtime.release_focus();
+            inputs.clear();
         }
         let next_step = runtime.steps_committed() + 1;
         if !runtime.is_exited() {
@@ -358,7 +422,14 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
                     RawInput::Mouse(_, _) => {}
                 }
             }
-            runtime.run_frame(16_666_667).map_err(|e| e.to_string())?;
+            let dt_nanos = if max_frames.is_some() {
+                16_666_667u64
+            } else {
+                let elapsed = last_frame.elapsed().as_nanos().min(100_000_000) as u64;
+                last_frame = Instant::now();
+                elapsed
+            };
+            runtime.run_frame(dt_nanos).map_err(|e| e.to_string())?;
             if runtime.is_exited() {
                 quit_reason = "runtime-exit";
                 break;
@@ -366,22 +437,17 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
             if let Some(state) = runtime.state() {
                 let now = (state.eye(), state.yaw_rad, state.pitch_rad);
                 let current_light_step = if animated_lights {
-                    (light_clock.elapsed().as_secs_f32() / 0.1).floor() as i64
+                    runtime.light_step() as i64
                 } else {
                     light_step
                 };
-                if now != camera || current_light_step != light_step {
+                if now != camera || (animated_lights && current_light_step != light_step) {
                     camera = now;
-                    light_step = current_light_step;
-                    scene3d = present::scene_to_scene3d_view_at(
-                        scene,
-                        camera.0,
-                        camera.1,
-                        camera.2,
-                        WIDTH,
-                        HEIGHT,
-                        light_step as f32 * 0.1,
-                    )?;
+                    if animated_lights && current_light_step != light_step {
+                        light_step = current_light_step;
+                        present::update_lightmaps(&mut scene3d, scene, runtime.light_time_seconds());
+                    }
+                    present::update_view(&mut scene3d, camera.0, camera.1, camera.2);
                     let frame = renderer.present_scene(&scene3d).map_err(|e| e.to_string())?;
                     draw_calls = frame.draw_calls;
                     triangles = frame.triangles;
@@ -401,15 +467,33 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
             quit_reason = "frame-limit";
             break;
         }
-        unsafe { Sleep(16) };
+        // Host pacing is intentionally absent: authority and animation derive from logical steps only.
     }
     let steps = runtime.steps_committed();
+    let stats = renderer.resident_stats();
+    let stats_json = stats
+        .as_ref()
+        .map(|s| {
+            format!(
+                "{{\"geometry_uploads\":{},\"instance_upload_bytes\":{},\"texture_uploads\":{},\"texture_upload_bytes\":{},\"material_updates\":{},\"lightmap_update_bytes\":{},\"resident_geometry_bytes\":{},\"resident_texture_bytes\":{},\"device_rebuilds\":{}}}",
+                s.geometry_uploads,
+                s.instance_upload_bytes,
+                s.texture_uploads,
+                s.texture_upload_bytes,
+                s.material_updates,
+                s.lightmap_update_bytes,
+                s.resident_geometry_bytes,
+                s.resident_texture_bytes,
+                s.device_rebuilds
+            )
+        })
+        .unwrap_or_else(|| "null".to_string());
     let snapshot = runtime.snapshot_json();
     Ok(format!(
-        "{{\"command\":\"launch\",\"passed\":true,\"map\":\"{}\",\"window_created\":true,\"present_mode\":\"dxgi-swapchain\",\"width\":{},\"height\":{},\"max_frames\":{},\"ticks\":{},\"presented_frames\":{},\"rendered_frames\":{},\"full_readbacks\":{},\"quit_reason\":\"{}\",\"steps\":{},\"backend\":\"{}\",\"device\":\"{}\",\"draw_calls\":{},\"triangles\":{},\"snapshot\":{}}}",
+        "{{\"command\":\"launch\",\"passed\":true,\"map\":\"{}\",\"window_created\":true,\"present_mode\":\"dxgi-swapchain\",\"width\":{},\"height\":{},\"max_frames\":{},\"ticks\":{},\"presented_frames\":{},\"rendered_frames\":{},\"full_readbacks\":{},\"quit_reason\":\"{}\",\"steps\":{},\"backend\":\"{}\",\"device\":\"{}\",\"draw_calls\":{},\"triangles\":{},\"resident_stats\":{},\"snapshot\":{}}}",
         crate::json_escape(&scene.name),
-        WIDTH,
-        HEIGHT,
+        current_size[0],
+        current_size[1],
         max_frames
             .map(|n| n.to_string())
             .unwrap_or_else(|| "null".to_string()),
@@ -423,6 +507,7 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
         crate::json_escape(&device),
         draw_calls,
         triangles,
+        stats_json,
         snapshot
     ))
 }

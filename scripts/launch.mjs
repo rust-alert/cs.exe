@@ -159,6 +159,8 @@ function main() {
         ...(release ? ["--release"] : []),
         "-p",
         "cs-game",
+        "--features",
+        "dx12",
         "--",
         "launch",
         "--path",

@@ -186,6 +186,26 @@ impl TextureKind {
     }
 }
 
+/// 材质使用层：同一纹理可因实体渲染模式或天空语义而获得不同材质。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MaterialKind {
+    Opaque,
+    Masked,
+    Additive,
+    Sky,
+}
+
+impl MaterialKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Opaque => "opaque",
+            Self::Masked => "masked",
+            Self::Additive => "additive",
+            Self::Sky => "sky",
+        }
+    }
+}
+
 /// 与渲染后端无关的网格顶点。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshVertex {
@@ -218,6 +238,13 @@ pub struct AssetReport {
     pub invalid_references: usize,
     pub renderable_meshes: usize,
     pub fullbright_faces: usize,
+    /// 天空语义面：计入 accepted，不按普通不透明世界材质处理。
+    pub sky_faces: usize,
+    /// 加法混合实体面：计入 accepted，保留独立材质使用。
+    pub additive_faces: usize,
+    /// BSP 中声明的模型数量（含世界模型 0 与刷子实体模型）。
+    pub models: usize,
+    pub entity_models: usize,
     pub issues: Vec<AssetIssue>,
 }
 

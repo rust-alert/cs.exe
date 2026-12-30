@@ -11,7 +11,7 @@ pub use bsp::{
     LoadOptions, LoadedMap, MapLightmap, MapLightmapAnimation, MapLightmapLayer, MapMesh,
     MapTexture, light_style_intensity, load_bsp,
 };
-pub use cs_types::{Aabb, AssetError, AssetIssue, AssetReport, MeshVertex, TextureKind, Vec3};
+pub use cs_types::{Aabb, AssetError, AssetIssue, AssetReport, MaterialKind, MeshVertex, TextureKind, Vec3};
 pub use install::{InstallLayout, discover_install, discover_map, resolve_install};
 
 /// 打开安装、默认 WAD 集合，并加载指定地图。

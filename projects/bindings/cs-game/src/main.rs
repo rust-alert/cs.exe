@@ -10,7 +10,7 @@ use std::{
 };
 
 use cs_assets::{InstallLayout, LoadOptions, discover_install, load_map, resolve_install};
-use cs_runtime::{CsRuntime, KEY_D, KEY_TAB, KEY_W};
+use cs_runtime::{CsRuntime, KEY_D, KEY_TAB, KEY_W, SessionDescriptor};
 use cs_scene::Scene;
 use cs_types::AssetError;
 
@@ -165,9 +165,11 @@ fn command_report(options: &Options) -> Result<(), Failure> {
     scene.validate_strict()?;
 
     let steps = options.steps.max(1);
+    let descriptor = session_descriptor(&scene, 1280, 720);
     let mut fixed_digests = Vec::new();
     for _ in 0..3 {
-        let mut rt = CsRuntime::new(scene.spawn_eye).map_err(|e| Failure::Asset(e.to_string()))?;
+        let mut rt = CsRuntime::from_descriptor(descriptor.clone())
+            .map_err(|e| Failure::Asset(e.to_string()))?;
         schedule_fixture(&mut rt)?;
         rt.run_fixed_steps(steps)
             .map_err(|e| Failure::Asset(e.to_string()))?;
@@ -177,7 +179,8 @@ fn command_report(options: &Options) -> Result<(), Failure> {
 
     let mut display_digests = Vec::new();
     for hz in [30, 60, 144] {
-        let mut rt = CsRuntime::new(scene.spawn_eye).map_err(|e| Failure::Asset(e.to_string()))?;
+        let mut rt = CsRuntime::from_descriptor(descriptor.clone())
+            .map_err(|e| Failure::Asset(e.to_string()))?;
         schedule_fixture(&mut rt)?;
         rt.run_display_schedule(hz, 10)
             .map_err(|e| Failure::Asset(e.to_string()))?;
@@ -191,10 +194,12 @@ fn command_report(options: &Options) -> Result<(), Failure> {
     }
     let display_consistent = display_digests.iter().all(|d| d == &display_digests[0]);
 
+    let passed = scene.asset_report.is_strictly_valid() && fixed_consistent && display_consistent;
     let json = format!(
-        "{{\"command\":\"report\",\"passed\":{},\"map\":{},\"runtime\":{{\"fixed_steps\":{},\"fixed_consistent\":{},\"fixed_digest\":\"{}\",\"display_600_consistent\":{},\"display_digests\":[\"{}\",\"{}\",\"{}\"]}}}}",
-        scene.asset_report.is_strictly_valid() && fixed_consistent && display_consistent,
+        "{{\"command\":\"report\",\"passed\":{},\"map\":{},\"session\":{},\"runtime\":{{\"fixed_steps\":{},\"fixed_consistent\":{},\"fixed_digest\":\"{}\",\"display_600_consistent\":{},\"display_digests\":[\"{}\",\"{}\",\"{}\"]}}}}",
+        passed,
         scene.report_json(),
+        descriptor_json(&descriptor),
         steps,
         fixed_consistent,
         json_escape(&fixed_digests[0]),
@@ -208,6 +213,9 @@ fn command_report(options: &Options) -> Result<(), Failure> {
             .map_err(|e| Failure::Asset(AssetError::io(path, &e).to_string()))?;
     }
     println!("{json}");
+    if !passed {
+        return Err(Failure::Asset("report 未通过全部一致性检查".to_string()));
+    }
     Ok(())
 }
 
@@ -217,8 +225,26 @@ fn command_capture(options: &Options) -> Result<(), Failure> {
         let layout = discover_install(options.path.as_deref()).map_err(Failure::from)?;
         let scene = load_scene(&layout, options, true)?;
         scene.validate_strict()?;
-        let scene3d = present::scene_to_scene3d(
+        let descriptor = session_descriptor(
             &scene,
+            present::DEFAULT_CAPTURE_WIDTH,
+            present::DEFAULT_CAPTURE_HEIGHT,
+        );
+        let mut runtime = CsRuntime::from_descriptor(descriptor.clone())
+            .map_err(|e| Failure::Asset(e.to_string()))?;
+        schedule_fixture(&mut runtime)?;
+        runtime
+            .run_fixed_steps(options.steps)
+            .map_err(|e| Failure::Asset(e.to_string()))?;
+        let state = runtime
+            .state()
+            .ok_or_else(|| Failure::Asset("capture runtime missing state".to_string()))?
+            .clone();
+        let scene3d = present::scene_to_scene3d_view(
+            &scene,
+            state.eye(),
+            state.yaw_rad,
+            state.pitch_rad,
             present::DEFAULT_CAPTURE_WIDTH,
             present::DEFAULT_CAPTURE_HEIGHT,
         )
@@ -231,8 +257,12 @@ fn command_capture(options: &Options) -> Result<(), Failure> {
         let capture_json = present::write_capture(&out, &captured).map_err(Failure::Asset)?;
         let manifest_path = out.with_extension("capture.json");
         let manifest = format!(
-            "{{\"command\":\"capture\",\"passed\":true,\"map\":\"{}\",\"scene\":{},\"capture\":{}}}",
+            "{{\"command\":\"capture\",\"passed\":true,\"map\":\"{}\",\"session\":{},\"step\":{},\"light_step\":{},\"digest\":\"{}\",\"scene\":{},\"capture\":{}}}",
             json_escape(&scene.name),
+            descriptor_json(&descriptor),
+            runtime.steps_committed(),
+            state.light_step(),
+            json_escape(&runtime.digest()),
             scene.report_json(),
             capture_json
         );
@@ -267,6 +297,40 @@ fn command_launch(options: &Options) -> Result<(), Failure> {
             "launch 需要以 dx12 特性构建（cargo build --features dx12）".to_string(),
         ))
     }
+}
+
+fn session_descriptor(scene: &Scene, width: u32, height: u32) -> SessionDescriptor {
+    let content_identity = format!(
+        "{}:{}:{}",
+        scene.name, scene.asset_report.source_faces, scene.asset_report.renderable_meshes
+    );
+    SessionDescriptor::new(
+        content_identity,
+        scene.digest(),
+        scene.spawn_eye,
+        scene.spawn_yaw_rad,
+        width,
+        height,
+    )
+}
+
+fn descriptor_json(descriptor: &SessionDescriptor) -> String {
+    format!(
+        "{{\"content_identity\":\"{}\",\"scene_identity\":\"{}\",\"spawn_eye\":[{:.6},{:.6},{:.6}],\"spawn_yaw\":{:.6},\"spawn_pitch\":{:.6},\"fixed_hz\":{},\"max_steps_per_frame\":{},\"viewport\":[{},{}],\"initial_grab\":{},\"initial_paused\":{}}}",
+        json_escape(&descriptor.content_identity),
+        json_escape(&descriptor.scene_identity),
+        descriptor.spawn_eye.x,
+        descriptor.spawn_eye.y,
+        descriptor.spawn_eye.z,
+        descriptor.spawn_yaw_rad,
+        descriptor.spawn_pitch_rad,
+        descriptor.fixed_hz,
+        descriptor.max_steps_per_frame,
+        descriptor.viewport_width,
+        descriptor.viewport_height,
+        descriptor.initial_grab,
+        descriptor.initial_paused
+    )
 }
 
 fn schedule_fixture(runtime: &mut CsRuntime) -> Result<(), Failure> {

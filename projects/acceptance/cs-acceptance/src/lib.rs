@@ -9,19 +9,35 @@ use sparkle_harness::{
     ScenarioSpec, Scene3d, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dTexture,
     Scene3dView, TestMode,
 };
+use sparkle_harness::scene3d::Scene3dBlend;
 use sparkle_runtime::Runtime;
 
 /// 正式 Harness 适配器：同一份 `CsRuntime` 固定步时钟驱动三维场景。
 pub struct CsHarnessScenario {
     spec: ScenarioSpec,
     scene: Scene3d,
+    descriptor: cs_runtime::SessionDescriptor,
 }
 
 impl CsHarnessScenario {
     pub fn new(name: &str, frames: u64, scene: Scene3d) -> Self {
+        Self::new_with_descriptor(
+            name,
+            frames,
+            scene,
+            cs_runtime::SessionDescriptor::new("harness", "scene3d", Vec3::ZERO, 0.0, 320, 180),
+        )
+    }
+
+    pub fn new_with_descriptor(
+        name: &str,
+        frames: u64,
+        scene: Scene3d,
+        descriptor: cs_runtime::SessionDescriptor,
+    ) -> Self {
         let mut spec = ScenarioSpec::new("counterstrike", name, TestMode::Offscreen);
         spec.plan = FramePlan::Steps(frames);
-        Self { spec, scene }
+        Self { spec, scene, descriptor }
     }
 }
 
@@ -31,7 +47,7 @@ impl Scenario for CsHarnessScenario {
     }
 
     fn build(&self) -> Result<Runtime, HarnessError> {
-        cs_runtime::build_runtime(Vec3::ZERO)
+        cs_runtime::build_runtime_from_descriptor(self.descriptor.clone())
             .map_err(|error| HarnessError::Runtime(error.to_string()))
     }
 
@@ -165,6 +181,7 @@ fn solid_material(id: u64, rgba: [f32; 4]) -> Scene3dMaterial {
         texture: None,
         lightmap: None,
         alpha_cutoff: None,
+        blend: Scene3dBlend::Alpha,
     }
 }
 
@@ -179,6 +196,7 @@ fn texture_material(
         texture: Some(texture),
         lightmap: None,
         alpha_cutoff,
+        blend: Scene3dBlend::Alpha,
     }
 }
 
@@ -336,6 +354,7 @@ pub fn light_difference() -> Scene3d {
                 texture: Some(texture(1, 1, vec![255, 255, 255, 255])),
                 lightmap: None,
                 alpha_cutoff: None,
+                blend: Scene3dBlend::Alpha,
             },
         ],
         vec![

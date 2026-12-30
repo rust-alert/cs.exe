@@ -1,15 +1,15 @@
 //! Scene -> Sparkle 正式三维场景适配，以及真实 DX12 截图写入。
 //!
 //! 该模块不实现渲染器：几何、UV、纹理与光照来自 `cs_scene`，绘制由
-//! `sparkle-harness` 的 `Dx12Scene3dRenderer` 完成。
+//! `sparkle-renderer` 的 `Dx12Scene3dRenderer` 完成。
 
 use std::path::Path;
 
 use cs_scene::{Scene, Transform};
-use cs_types::{MeshVertex, TextureKind, Vec3};
-use sparkle_harness::{
-    Dx12Scene3dRenderer, Scene3d, Scene3dGeometry, Scene3dInstance, Scene3dMaterial,
-    Scene3dRenderer, Scene3dTexture, Scene3dView,
+use cs_types::{MaterialKind, MeshVertex, TextureKind, Vec3};
+use sparkle_renderer::scene3d::{
+    Dx12Scene3dRenderer, Scene3d, Scene3dBlend, Scene3dFrame, Scene3dGeometry, Scene3dInstance, Scene3dMaterial,
+    Scene3dRenderer, Scene3dTexture, Scene3dView, write_rgba_png,
 };
 
 pub const DEFAULT_CAPTURE_WIDTH: u32 = 1280;
@@ -88,22 +88,40 @@ pub fn scene_to_scene3d_view_at(
             indices,
         });
 
-        let (texture, kind) = texture_for(scene, &texture_index, object.texture_asset)?;
-        let texture = Scene3dTexture {
-            width: texture.0,
-            height: texture.1,
-            rgba: texture.2,
+        let (blend, rgba, texture, lightmap, alpha_cutoff) = match object.material {
+            MaterialKind::Sky => (Scene3dBlend::Alpha, [0.18, 0.34, 0.56, 1.0], None, None, None),
+            MaterialKind::Additive => {
+                let ((width, height, rgba), _) = texture_for(scene, &texture_index, object)?;
+                (
+                    Scene3dBlend::Additive,
+                    [1.0, 1.0, 1.0, object.opacity.clamp(0.0, 1.0)],
+                    Some(Scene3dTexture { width, height, rgba }),
+                    lightmap_texture(object, light_time_seconds),
+                    None,
+                )
+            }
+            MaterialKind::Opaque | MaterialKind::Masked => {
+                let ((width, height, rgba), kind) = texture_for(scene, &texture_index, object)?;
+                (
+                    Scene3dBlend::Alpha,
+                    [1.0, 1.0, 1.0, 1.0],
+                    Some(Scene3dTexture { width, height, rgba }),
+                    lightmap_texture(object, light_time_seconds),
+                    if object.material == MaterialKind::Masked || kind == TextureKind::Masked {
+                        Some(0.5)
+                    } else {
+                        None
+                    },
+                )
+            }
         };
         materials.push(Scene3dMaterial {
             id,
-            rgba: [1.0, 1.0, 1.0, 1.0],
-            texture: Some(texture),
-            lightmap: Some(lightmap_texture(object, light_time_seconds)),
-            alpha_cutoff: if kind == TextureKind::Masked {
-                Some(0.5)
-            } else {
-                None
-            },
+            rgba,
+            texture,
+            lightmap,
+            alpha_cutoff,
+            blend,
         });
         instances.push(Scene3dInstance {
             object_id: (index + 1) as u32,
@@ -125,6 +143,48 @@ pub fn scene_to_scene3d_view_at(
     Scene3d::new(view, geometries, materials, instances).map_err(|e| e.to_string())
 }
 
+/// 仅更新已驻留场景的视图投影，不重建几何、材质或复制纹理。
+pub fn update_view(scene3d: &mut Scene3d, eye: Vec3, yaw_rad: f32, pitch_rad: f32) {
+    scene3d.view.view_projection = view_projection_pitched(
+        eye,
+        yaw_rad,
+        pitch_rad,
+        scene3d.view.width,
+        scene3d.view.height,
+    );
+}
+
+/// 只更新带动态 style 的 Lightmap 纹理内容；静态对象和几何保持原位。
+pub fn update_lightmaps(scene3d: &mut Scene3d, scene: &Scene, light_time_seconds: f32) -> usize {
+    let mut changed = 0usize;
+    for (index, object) in scene.objects.iter().enumerate() {
+        let Some(animation) = object
+            .lightmap_animation
+            .as_ref()
+            .filter(|animation| animation.has_animated_styles())
+        else {
+            continue;
+        };
+        let rgba = animation.blend_rgba(light_time_seconds);
+        let Some(material) = scene3d.materials.get_mut(index) else {
+            continue;
+        };
+        let same = material
+            .lightmap
+            .as_ref()
+            .is_some_and(|texture| texture.rgba == rgba);
+        if !same {
+            material.lightmap = Some(Scene3dTexture {
+                width: animation.width,
+                height: animation.height,
+                rgba,
+            });
+            changed += 1;
+        }
+    }
+    changed
+}
+
 /// 场景是否包含会随时间闪烁/脉冲的 GoldSrc Lightmap style。
 pub fn scene_has_animated_lightmaps(scene: &Scene) -> bool {
     scene.objects.iter().any(|object| {
@@ -135,32 +195,31 @@ pub fn scene_has_animated_lightmaps(scene: &Scene) -> bool {
     })
 }
 
-fn lightmap_texture(object: &cs_scene::SceneObject, light_time_seconds: f32) -> Scene3dTexture {
+fn lightmap_texture(object: &cs_scene::SceneObject, light_time_seconds: f32) -> Option<Scene3dTexture> {
     if let Some(animation) = object.lightmap_animation.as_ref() {
         if animation.has_animated_styles() {
-            return Scene3dTexture {
+            return Some(Scene3dTexture {
                 width: animation.width,
                 height: animation.height,
                 rgba: animation.blend_rgba(light_time_seconds),
-            };
+            });
         }
     }
-    let lightmap = object
-        .lightmap
-        .as_ref()
-        .expect("scene object has a lightmap whenever animation layers exist");
-    Scene3dTexture {
+    object.lightmap.as_ref().map(|lightmap| Scene3dTexture {
         width: lightmap.width,
         height: lightmap.height,
         rgba: lightmap.rgba.to_vec(),
-    }
+    })
 }
 
 fn texture_for(
     scene: &Scene,
     index: &std::collections::BTreeMap<cs_scene::AssetId, usize>,
-    asset: cs_scene::AssetId,
+    object: &cs_scene::SceneObject,
 ) -> Result<((u32, u32, Vec<u8>), TextureKind), String> {
+    let Some(asset) = object.texture_asset else {
+        return Err(format!("object {:016x} has no texture asset", object.id.0));
+    };
     let Some(&i) = index.get(&asset) else {
         return Err(format!(
             "object references missing texture asset {:016x}",
@@ -264,7 +323,7 @@ fn view_projection_pitched(
 
 /// 真实 DX12 截图结果；颜色图由调用方决定是否落盘。
 pub struct CapturedFrame {
-    pub frame: sparkle_harness::Scene3dFrame,
+    pub frame: Scene3dFrame,
     pub backend: String,
 }
 
@@ -291,8 +350,7 @@ pub fn write_capture(out: &Path, captured: &CapturedFrame) -> Result<String, Str
                 .map_err(|e| format!("create {}: {e}", parent.display()))?;
         }
     }
-    data_binary_png::write_png(out, frame.width, frame.height, &frame.color)
-        .map_err(|e| format!("write {}: {e}", out.display()))?;
+    write_rgba_png(out, frame.width, frame.height, &frame.color).map_err(|e| e.to_string())?;
     let stem = out.with_extension("");
     let id_path = format!("{}.object-id.png", stem.display());
     let mut ids = Vec::with_capacity(frame.object_ids.len() * 4);
@@ -300,7 +358,7 @@ pub fn write_capture(out: &Path, captured: &CapturedFrame) -> Result<String, Str
         let v = ((id & 0xff) as u8).max(if id == 0 { 0 } else { 1 });
         ids.extend_from_slice(&[v, v, v, 255]);
     }
-    data_binary_png::write_png(Path::new(&id_path), frame.width, frame.height, &ids)
+    write_rgba_png(Path::new(&id_path), frame.width, frame.height, &ids)
         .map_err(|e| format!("write {id_path}: {e}"))?;
     let depth_path = format!("{}.depth.png", stem.display());
     let mut depth = Vec::with_capacity(frame.depth.len() * 4);
@@ -308,7 +366,7 @@ pub fn write_capture(out: &Path, captured: &CapturedFrame) -> Result<String, Str
         let v = ((1.0 - d.clamp(0.0, 1.0)) * 255.0).round() as u8;
         depth.extend_from_slice(&[v, v, v, 255]);
     }
-    data_binary_png::write_png(Path::new(&depth_path), frame.width, frame.height, &depth)
+    write_rgba_png(Path::new(&depth_path), frame.width, frame.height, &depth)
         .map_err(|e| format!("write {depth_path}: {e}"))?;
 
     let visible = frame

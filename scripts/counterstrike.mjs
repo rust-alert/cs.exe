@@ -11,7 +11,16 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 let args = process.argv.slice(2);
 const release = args.includes("--release");
 args = args.filter((arg) => arg !== "--release");
-const cargoArgs = ["run", ...(release ? ["--release"] : []), "-p", "cs-game", "--", ...args];
+const cargoArgs = [
+    "run",
+    ...(release ? ["--release"] : []),
+    "-p",
+    "cs-game",
+    "--features",
+    "dx12",
+    "--",
+    ...args,
+];
 const result = spawnSync("cargo", cargoArgs, {
     cwd: root,
     stdio: "inherit",
