@@ -48,6 +48,7 @@ const cases = [
     ["H07", "焦点消息后进程保持并继续", allRounds((r) => r.alive_after_kill_focus && r.alive_after_set_focus), winPath],
     ["H08", "最小化期间零呈现", allRounds((r) => r.iconic_when_minimized && r.alive_when_minimized && r.minimized_poll_ticks > 0 && r.minimized_presented_frames === 0), winPath],
     ["H09", "恢复后继续呈现且尺寸一致", allRounds((r) => r.iconic_after_restore === false && r.alive_after_restore && r.presented_after_resume >= 1 && r.presented_frames >= 3 && r.summary_size_matches_client), winPath],
+    ["H12", "恢复前后客户区逐像素一致", allRounds((r) => r.pixel_bytes_equal === true && r.capture_non_blank === true && r.before_minimize_bmp_sha256 === r.after_restore_bmp_sha256), winPath],
     ["H10", "关闭退出与多轮进程隔离", allRounds((r) => r.exit_code === 0 && r.quit_reason_closed && r.passed) && ic.two_launch_rounds?.passed, winPath],
     ["H11", "MSI 安装、运行与卸载", msi.passed === true && msi.checks?.installed_capture_exit_0 === true && msi.checks?.installed_exe_removed_after_uninstall === true, msiPath],
 ];
