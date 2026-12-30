@@ -37,7 +37,8 @@
 ## 3. 测试套件、提交与 CI
 
 - `cargo test --workspace --features cs-acceptance/dx12 --locked` 全工作区 DX12 套件 exit 0（日志 `cs8/dx12-workspace-test.log`）：含 `g2_real_map_matrix`、`g6_gpu_residency`、`cs7_gpu_rework` 4、`gpu_scene` 12、`p_contracts` 10、`p_process_chain` 1、`cs-game` lib 7（含 identity 2 项与 raw 反例）、`history/lifecycle/geometry` 等全部通过。
-- 提交与推送：见本节末尾追加记录；推送后确认新 HEAD 的 GitHub Actions CI 状态。
+- 提交与推送：本轮全部代码与报告提交为 `5650cf880642c440aaaf87e6ad1dabf5ea4e985e` 并推送 `origin/dev`；GitHub Actions run `52747396072`（`ci`，dev push，该提交）状态 `success`（job `check` completed/success）。
+- 本文件的 CI 记录补写为随后一次纯文档提交，不改变代码与二进制身份；其 CI 结果以仓库 Actions 历史为准（同一条 `ci` 工作流，命令未变）。
 
 ## 4. 证据索引（`E:\spark 花火引擎\.acceptance\cs8\`）
 
