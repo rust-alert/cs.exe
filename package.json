@@ -3,6 +3,7 @@
     "private": true,
     "description": "CounterStrike GoldSrc 兼容运行时；只读取用户自有安装内容，不附带商业素材。",
     "packageManager": "pnpm@12.15.0",
+    "version": "0.1.0",
     "scripts": {
         "launch": "node scripts/launch.mjs",
         "doctor": "node scripts/counterstrike.mjs doctor",
@@ -12,6 +13,7 @@
         "report": "node scripts/counterstrike.mjs report",
         "build": "cargo build --workspace --locked",
         "test": "cargo test --workspace --locked",
-        "check": "cargo metadata --frozen --format-version 1 && cargo check --workspace --locked && cargo test --workspace --locked"
+        "package": "node scripts/package.mjs",
+        "check": "cargo metadata --offline --locked --format-version 1 && cargo check --workspace --locked && cargo test --workspace --locked"
     }
 }

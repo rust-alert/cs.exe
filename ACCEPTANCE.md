@@ -1,6 +1,6 @@
 # CounterStrike CS7 第二轮架构验收报告（2026-12-30）
 
-本轮按已批准 CS7 整改计划完成可执行部分并重新实测。证据目录：`E:\spark 花火引擎\.acceptance\cs7`（历史旧证据仍在 `cs-evidence`/`cs-capture`，不作为本轮数值）。Boost 生产代码提交到 `origin/dev`，产品固定到 `0e3d8a87e1282728463e55a8a8e6cc0d35695c72`。
+本轮按已批准 CS7 整改计划完成可执行部分并在第二位提交上重新实测。当前 Boost `dev` 提交 `8677056f8b3f3429a4a62f54450fcfb75b7e1fb7`（在 `f0aae5bdf` 六方向天空 pass 之上补 `sparkle-harness` re-export），产品固定到同一完整 SHA。最新天空/交付证据目录：`E:\spark 花火引擎\.acceptance\cs7-sky`；首轮证据仍在 `E:\spark 花火引擎\.acceptance\cs7`（未覆盖），旧 `cs-evidence`/`cs-capture` 不作为本轮数值。
 
 ## 已实测通过
 
@@ -8,24 +8,25 @@
 |---|---|---|
 | 正式产品依赖树脱离 Harness | 通过 | `cargo tree -p cs-game --no-default-features -e normal` 无 `sparkle-harness`；`cs-game` 的 `default=[]`，`dx12` 只启用 `sparkle-renderer/dx12` 与 `png`；Harness 仅在 `cs-acceptance` 验收驱动中使用 |
 | CPU 构建与测试 | 通过 | `cargo check --workspace --no-default-features` 退出 0；`cargo test --workspace --no-default-features` 全绿 |
-| BSP 模型/实体/天空/材质 | 通过（天空环境渲染除外，见未关闭） | `dmodel_t` 64 字节；模型区间/源面唯一归属校验；完整实体键值解析；`func_illusionary` `rendermode=5` 保留为 Additive（`renderamt/255`）；其他刷子实体不再误丢弃；sky 不再当工具面；`AssetReport`/`Scene::validate_strict` 扩展通过 |
-| 真实地图复核 | 通过 | 三图 `inspect`/`validate` 退出 0 且 `strictly_valid=true`：Italy `source 8528 / accepted 8492 / excluded 36 / objects 88 / models 102 / sky 653 / additive 0`；Havana `13864 / 13852 / 12 / 168 / 242 / 1049 / 60`；747 `7625 / 7505 / 120 / 142 / 155 / 140 / 0` |
+| BSP 模型/实体/天空/材质 | 通过（TGA cubemap 贴图采样见未关闭） | `dmodel_t` 64 字节；模型区间/源面唯一归属校验；完整实体键值解析；`func_illusionary` `rendermode=5` 保留为 Additive（`renderamt/255`），普通实体 `rendermode=2/4` 保留为独立 Alpha（`renderamt/255`）；其他刷子实体误丢弃已修；worldspawn `skyname` 提取并核对六方向 TGA 存在性；`AssetReport`/`Scene::validate_strict` 扩展通过 |
+| 真实地图复核 | 通过 | 三图 `inspect`/`validate` 退出 0 且 `strictly_valid=true`：Italy `source 8528 / accepted 8492 / excluded 36 / objects 164 / models 102 / sky 653 / additive 0 / skyname=green / sky dirs=6`；Havana `13864 / 13852 / 12 / 540 / 242 / 1049 / 60 / hav / 6`；747 `7625 / 7505 / 120 / 155 / 155 / 140 / 0 / backalley / 6`。mode2/4 独立状态使对象数较首轮增加，计入实际材质桶 |
 | 统一权威运行时/时钟 | 通过 | `SessionDescriptor`（内容/场景身份、出生位姿、60 Hz、最大 8 步/帧、viewport、初始输入）驱动 report/capture/launch/acceptance；report 三个入口同摘要，`fixed_consistent=true`、`display_600_consistent=true`；暂停、失焦释放抓取/指针、R 回出生朝向、虚拟 light step 与 f32 位模式 v2 digest 已落地 |
-| GPU 驻留与增量更新 | 通过 | 产品 `cs7_gpu_rework` 两个真实 DX12 用例通过：加法在 opaque 后绘制、半透明解析值准确、同深度贴花可叠加且不写深度；同一场景仅改 lightmap 时 `geometry_uploads=1`、`material_updates=1`、`texture_uploads=1`、`lightmap_update_bytes=1024`，重复帧不再上传。真实 `cs_747 launch --frames 30`：`steps=30`、`rendered_frames=6`、`full_readbacks=0`、`geometry_uploads=142`（仅初始驻留）、`material_updates=57`、`texture_uploads=57`、`lightmap_update_bytes=1032192`，增量更新沿交换链真实发生 |
-| 产品验收套件 | 通过 | `cargo test --workspace --features cs-acceptance/dx12` 全绿：cs-acceptance `geometry_g 4`、`gpu_scene 12`、`lifecycle 6`、新增 `cs7_gpu_rework 2`，cs-assets 11、cs-runtime 6 等；证据在 `cs7\harness` |
-| 真实窗口与脚本 | 通过（系统事件注入未自动化） | `counterstrike launch cs_italy --frames 5`：窗口创建、DXGI swapchain、`steps=5`、`rendered_frames=1`、`presented_frames=2`、`full_readbacks=0`；`cs_747 --frames 30` 同样退出 0；`scripts/launch.mjs` 与 `scripts/counterstrike.mjs` 增加 `--features dx12` 且 `node --check` 通过；`WM_SIZE` 重建交换链与目标、`WM_KILLFOCUS` 释放按键/抓取/指针、最小化停止提交并在恢复后重绘已接入 `launch.rs` |
+| GPU 驻留与增量更新 | 通过 | `cs7_gpu_rework` 三个真实 DX12 用例通过：加法在 opaque 后绘制、半透明解析值准确、同深度贴花可叠加且不写深度；同一场景仅改 lightmap 时 `geometry_uploads=1`、`material_updates=1`、`texture_uploads=1`、`lightmap_update_bytes=1024`，重复帧不再上传；新增六方向天空用例验证 +Z 蓝、绕 Y 旋转后中心转 +X 红、仅平移颜色不变、天空区域 object_id=0 且 depth=1。真实 `cs_747 launch --frames 30` 重新生成记录含 `full_readbacks=0` 与驻留计数 |
+| 六方向天空环境 pass | 通过（程序化六色，非 TGA 采样） | Boost `SceneSky` + `sky.hlsl` 反投影全屏三角，新增 `Scene3dSky`/`Scene3d.with_sky`；产品 `present.rs` 跳过天空面几何、启用环境 pass，`cs_italy-60.png` 已验证天空不再被清屏成黑，天空区域由六向环境色覆盖；报告记录 skyname 与六向 TGA 存在性 |
+| 产品验收套件 | 通过 | `cargo test --workspace --features cs-acceptance/dx12` 全绿（含 cs7_gpu_rework 3、gpu_scene 12 等）；修正无 `CS_EVIDENCE_DIR` 时不再强制断言 PNG；`cs-game --features dx12` 新增真实 Win32 `SendMessageW` 用例通过：`WM_SIZE` 800x450、最小化 0x0 不覆盖尺寸、恢复 640x360、`WM_KILLFOCUS`/`WM_SETFOCUS` |
+| 独立发布目录 | 通过（目录形态） | `scripts/package.mjs` 从 release 二进制生成 `dist/counterstrike-win-x64/`（`counterstrike.exe`、`manifest.json`、`SHA256SUMS.txt`、`README.txt`）；SHA256=`e5c53257d2f37307d72b9b9a85bb3057d3cd78eed5f611492600c13e71708499`，1,100,288 字节；复制到 `E:\vmz 全栈开发\.acceptance\_tmp\cs7-install-test`、PATH 仅保留 Windows 系统目录且不调用 Cargo 后，`doctor`=0、`capture cs_italy`=0、未知命令退出码=2 |
 
-## 关键证据文件（`E:\spark 花火引擎\.acceptance\cs7`）
+## 关键证据文件
 
-- 三图 `*.inspect.json`、`*-validate.json`、`*-report.json`、`*-spawn.png`、`*-60.png`、`*-capture*.json`；三图 1280×720 捕获均通过，`cs_italy-spawn.png` 可见恢复后的蓝色天空，`cs_havana-spawn.png` 保留建筑与加法光效。
-- `italy-launch.json`、`747-launch.json` 为真实 DX12 窗口启动记录，含 `resident_stats` 与统一会话快照。
-- `harness\gpu\CS-Hxx\*`、`harness\lifecycle\CS-Hxx\*` 由标准 Harness 驱动写出。
+- `E:\spark 花火引擎\.acceptance\cs7-sky\`：三图 `*-inspect.json`、`*-validate.json`、`*-capture-spawn.json`、`*-capture-60.json`、`*-spawn.png`、`*-60.png`、`*-launch.json`（当前 SHA 重新生成）。
+- `E:\spark 花火引擎\.acceptance\cs7-sky\cs_italy-60.png`：程序化蓝灰天空在建筑屋顶以上可见；Havana/747 重新捕获通过。
+- `E:\spark 花火引擎\.acceptance\cs7\harness\`：首轮标准 Harness 证据（历史保留，不作为当前修订证明）。
+- `E:\vmz 全栈开发\.acceptance\_tmp\cs7-install-test\`：独立发布目录脱离源码/PATH/Cargo 的冒烟输出。
 
 ## 未关闭 / 已知边界（不宣称完全通过）
 
-1. **六方向天空 cubemap 尚未实现**：当前 sky 面作为独立 `MaterialKind::Sky` 几何保留并绘制纯色天空，已解决 Italy 天空被清屏为黑色的问题，但没有六方向纹理、相机旋转的 cubemap 采样以及独立 sky pass；D01–D08 中“六向有色天空旋转/仅平移无视差/缺一方向诊断”缺少对应实现与夹具。
-2. **普通刷子实体高级混合模式**：`rendermode` 2/4 等目前按贴图 Opaque/Masked 合批显示，未分别实现纹理模式/固体模式独立材质状态；Havana 10 个 `func_illusionary` 模式 5 已独立保留。
-3. **独立桌面生命周期事件注入未做自动化**：`WM_SIZE`/`WM_KILLFOCUS`/最小化路径已接入宿主循环，但本轮只实测了正常窗口启动、帧推进、交换链呈现及零整帧读回；没有向真实窗口发送尺寸/焦点/最小化消息的自动证据。
-4. **独立安装包与发布目录**：本轮未新增独立安装器/发布压缩包；正式二进制仍是 `cargo build -p cs-game --features dx12` 产物（仓库不含商业素材）。
-5. **外部兼容项目源码对照**：Xash3D FWGS、ReHLDS、HLSDK Portable、TrenchBroom 本轮未拉取运行，详见 `COMPATIBILITY_MATRIX.md`，不写成通过。
-6. **P01–P10 产品反例夹具**：现有测试覆盖空几何、缺纹理、H01–H18、CS7 加法/增量驻留与运行时确定性；未为 P01–P10 逐条建立独立产品证据文件。
+1. **TGA 天空 cubemap 贴图采样未实现**：六方向天空环境 pass、旋转/平移无视差、object id/深度不写已实测通过，但颜色是固定六色程序化值；`skyname` 与六向 TGA 存在性已解析诊断，尚未解码 `gfx/env/*.tga` 并绑定为真实 cubemap，因此 D01–D08 中“缺一方向资源诊断产物夹具”仍只有资产层检查，没有渲染层贴图采样证据。
+2. **外部兼容项目源码对照**：Xash3D FWGS、ReHLDS、HLSDK Portable、TrenchBroom 未拉取运行，详见 `COMPATIBILITY_MATRIX.md`，不写成通过。
+3. **P01–P10 产品反例夹具**：现有测试覆盖空几何、缺纹理、H01–H18、CS7 加法/增量驻留、天空旋转/平移与真实窗口消息；未为 P01–P10 逐条建立独立产品证据文件（退出码/超时/缺文件等端到端反例仍缺）。
+4. **窗口系统生命周期全流程**：真实 Win32 消息注入已覆盖 `WM_SIZE`/最小化恢复/焦点切换；未在真实裸机进程上自动驱动外部调整窗口尺寸、最小化和失焦后连续呈现帧数的完整 H01–H10 矩阵。
+5. **安装器形态**：当前是独立目录发布包与校验清单，不是 MSI/NSIS 安装程序；无 GPU 明确诊断与多轮冷启动隔离仍缺自动证据。

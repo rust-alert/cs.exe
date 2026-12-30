@@ -286,8 +286,41 @@ pub fn load_bsp(
         source_faces: faces.len(),
         models: models.len(),
         entity_models: models.len().saturating_sub(1),
+        sky_name: parsed_entities
+            .iter()
+            .find(|entity| entity.classname == "worldspawn")
+            .and_then(|entity| entity.properties.get("skyname").cloned())
+            .filter(|name| !name.trim().is_empty()),
         ..AssetReport::default()
     };
+    if let Some(sky_name) = report.sky_name.clone() {
+        let mut checked = 0usize;
+        if let Ok(layout) = resolve_install(install_root_from_map(path)) {
+            for suffix in ["ft", "bk", "lf", "rt", "up", "dn"] {
+                let file = format!("{}{}.tga", sky_name.to_ascii_lowercase(), suffix);
+                let found = layout.cstrike.join("gfx").join("env").join(&file).is_file()
+                    || layout.valve.join("gfx").join("env").join(&file).is_file();
+                if found {
+                    checked += 1;
+                    report.sky_texture_directions_present += 1;
+                } else {
+                    report.missing_resources += 1;
+                    report.issues.push(issue(
+                        usize::MAX,
+                        "missing_sky_texture",
+                        format!("天空资源缺失：gfx/env/{file}"),
+                    ));
+                }
+            }
+        } else {
+            report.issues.push(issue(
+                usize::MAX,
+                "sky_resource_unchecked",
+                format!("无法定位安装根，未核对 skyname={sky_name} 的六向 TGA"),
+            ));
+        }
+        let _ = checked;
+    }
     for failure in wads.failures() {
         report.issues.push(AssetIssue {
             face_index: None,
@@ -359,14 +392,18 @@ pub fn load_bsp(
                 .get("rendermode")
                 .and_then(|value| value.trim().parse::<i32>().ok())
                 .unwrap_or(0);
-            if entity.classname == "func_illusionary" && render_mode == 5 {
-                let amount = entity
-                    .properties
-                    .get("renderamt")
-                    .and_then(|value| value.trim().parse::<f32>().ok())
-                    .unwrap_or(255.0)
-                    .clamp(0.0, 255.0);
+            let amount = entity
+                .properties
+                .get("renderamt")
+                .and_then(|value| value.trim().parse::<f32>().ok())
+                .unwrap_or(255.0)
+                .clamp(0.0, 255.0);
+            if render_mode == 5 {
                 material_override = Some((MaterialKind::Additive, amount / 255.0));
+            } else if render_mode == 2 || render_mode == 4 {
+                // GoldSrc 2 (texture) 与 4 (solid) 均按 renderamt 做半透明混合；
+                // 保留独立材质状态，避免同纹理普通面与透明面被合批丢失。
+                material_override = Some((MaterialKind::Alpha, amount / 255.0));
             }
             // 其他刷子实体（func_wall、func_door 等）仍是地图建筑本体的一部分，
             // 保留为独立模型对象并继续按贴图判定 Opaque/Masked，不能当世界灰模丢弃。

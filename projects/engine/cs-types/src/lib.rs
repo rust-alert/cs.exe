@@ -191,6 +191,7 @@ impl TextureKind {
 pub enum MaterialKind {
     Opaque,
     Masked,
+    Alpha,
     Additive,
     Sky,
 }
@@ -200,6 +201,7 @@ impl MaterialKind {
         match self {
             Self::Opaque => "opaque",
             Self::Masked => "masked",
+            Self::Alpha => "alpha",
             Self::Additive => "additive",
             Self::Sky => "sky",
         }
@@ -245,6 +247,10 @@ pub struct AssetReport {
     /// BSP 中声明的模型数量（含世界模型 0 与刷子实体模型）。
     pub models: usize,
     pub entity_models: usize,
+    /// worldspawn 的 skyname；缺失时不启用天空资源诊断。
+    pub sky_name: Option<String>,
+    /// 在 cstrike/valve `gfx/env` 中实际找到的天空方向贴图数量（0..=6）。
+    pub sky_texture_directions_present: usize,
     pub issues: Vec<AssetIssue>,
 }
 

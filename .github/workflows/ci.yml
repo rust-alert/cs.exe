@@ -14,15 +14,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Cargo metadata
-        run: cargo metadata --frozen --format-version 1
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Cargo metadata (offline locked)
+        run: cargo metadata --offline --locked --format-version 1
       - name: Check
         run: cargo check --workspace --locked
+      - name: Check CPU-only build
+        run: cargo check --workspace --no-default-features
       - name: Test
         run: cargo test --workspace --locked
+      - name: Check DX12 feature
+        run: cargo check -p cs-acceptance --features dx12 --locked
       - name: Build
         run: cargo build --workspace --locked
       - name: Check launch script
         run: node --check scripts/launch.mjs
       - name: Check product wrapper
         run: node --check scripts/counterstrike.mjs
+      - name: Check packaging script
+        run: node --check scripts/package.mjs

@@ -100,6 +100,7 @@ unsafe extern "system" {
     fn LoadCursorW(instance: Hinstance, name: Handle) -> Hcursor;
     fn AdjustWindowRectEx(rect: *mut Rect, style: u32, menu: i32, ex_style: u32) -> i32;
     fn ValidateRect(hwnd: Hwnd, rect: *const Rect) -> i32;
+    fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: Wparam, lparam: Lparam) -> Lresult;
 }
 
 #[link(name = "kernel32")]
@@ -510,4 +511,42 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
         stats_json,
         snapshot
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wnd_proc_receives_real_win32_resize_focus_minimize_and_restore_messages() {
+        let window = Window::create("CounterStrike message probe").expect("real window");
+        let hwnd = window.hwnd;
+        CLIENT_SIZE.with(|s| s.set([WIDTH, HEIGHT]));
+        MINIMIZED.with(|m| m.set(false));
+        FOCUS_LOST.with(|f| f.set(false));
+        PAINT_DIRTY.with(|p| p.set(false));
+
+        // WM_SIZE SIZE_RESTORED 800x450
+        let lparam = ((450u32 << 16) | 800u32) as Lparam;
+        unsafe { SendMessageW(hwnd, WM_SIZE, 0, lparam) };
+        assert_eq!(CLIENT_SIZE.with(|s| s.get()), [800, 450]);
+        assert!(!MINIMIZED.with(|m| m.get()));
+        assert!(PAINT_DIRTY.with(|p| p.replace(false)));
+
+        // Minimize: WM_SIZE SIZE_MINIMIZED, client size must not be overwritten by 0x0.
+        unsafe { SendMessageW(hwnd, WM_SIZE, 1, 0) };
+        assert!(MINIMIZED.with(|m| m.get()));
+        assert_eq!(CLIENT_SIZE.with(|s| s.get()), [800, 450]);
+
+        // Restore to 640x360.
+        let restore_lparam = ((360u32 << 16) | 640u32) as Lparam;
+        unsafe { SendMessageW(hwnd, WM_SIZE, 0, restore_lparam) };
+        assert!(!MINIMIZED.with(|m| m.get()));
+        assert_eq!(CLIENT_SIZE.with(|s| s.get()), [640, 360]);
+
+        unsafe { SendMessageW(hwnd, WM_KILLFOCUS, 0, 0) };
+        assert!(FOCUS_LOST.with(|f| f.get()));
+        unsafe { SendMessageW(hwnd, WM_SETFOCUS, 0, 0) };
+        assert!(!FOCUS_LOST.with(|f| f.get()));
+    }
 }

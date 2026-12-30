@@ -2,7 +2,7 @@
 
 use sparkle_harness::{
     Dx12Scene3dRenderer, Scene3d, Scene3dBlend, Scene3dGeometry, Scene3dMaterial,
-    Scene3dInstance, Scene3dRenderer, Scene3dTexture, Scene3dView,
+    Scene3dInstance, Scene3dRenderer, Scene3dSky, Scene3dTexture, Scene3dView,
 };
 
 fn solid_quad() -> Scene3dGeometry {
@@ -130,4 +130,73 @@ fn cs7_lightmap_updates_are_incremental_and_geometry_stays_resident() {
     assert_eq!(cs_acceptance::color_at(&frame_c, 16, 16)[0], b[0]);
     assert_eq!(renderer.residency_stats().0, 1, "resident built once");
     assert!(renderer.residency_stats().1 >= 1);
+}
+
+fn sky_colors() -> Scene3dSky {
+    Scene3dSky {
+        positive_x: [1.0, 0.0, 0.0, 1.0],
+        negative_x: [0.0, 0.5, 0.5, 1.0],
+        positive_y: [0.0, 1.0, 0.0, 1.0],
+        negative_y: [0.5, 0.0, 0.5, 1.0],
+        positive_z: [0.0, 0.0, 1.0, 1.0],
+        negative_z: [1.0, 1.0, 0.0, 1.0],
+    }
+}
+
+fn sky_scene(view_projection: [[f32; 4]; 4]) -> Scene3d {
+    let mut v = view();
+    v.view_projection = view_projection;
+    let mut g = solid_quad();
+    g.positions = vec![[0.9, 0.9, 0.5], [0.8, 0.9, 0.5], [0.9, 0.8, 0.5]];
+    g.uvs = Vec::new();
+    g.lightmap_uvs = Vec::new();
+    g.indices = vec![0, 1, 2];
+    let mut m = material(1, [0.0, 0.0, 0.0, 1.0], Scene3dBlend::Alpha);
+    m.lightmap = None;
+    Scene3d::new(v, vec![g], vec![m], vec![instance(9, 1)])
+        .expect("sky fixture validates")
+        .with_sky(sky_colors())
+        .expect("sky colours validate")
+}
+
+#[test]
+fn cs7_six_direction_sky_rotates_with_camera_has_no_translation_parallax_and_keeps_id_depth_clear() {
+    let mut renderer = Dx12Scene3dRenderer::new().expect("DX12 renderer");
+    let forward = sky_scene([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let frame = renderer.render(&forward).expect("identity sky frame");
+    let corner = cs_acceptance::color_at(&frame, 4, 4);
+    assert!(corner[2] > 230 && corner[0] < 20 && corner[1] < 20, "+Z sky should be blue, got {corner:?}");
+    assert_eq!(cs_acceptance::id_at(&frame, 4, 4), 0, "sky must not write object id");
+    assert!(
+        (cs_acceptance::depth_at(&frame, 4, 4) - 1.0).abs() < 1e-6,
+        "sky must not write depth: {}",
+        cs_acceptance::depth_at(&frame, 4, 4)
+    );
+
+    // Rotate 90 degrees around Y: row-vector +Z maps to +X, so sky centre turns red.
+    let rotated = sky_scene([
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let frame_r = renderer.render(&rotated).expect("rotated sky frame");
+    let corner_r = cs_acceptance::color_at(&frame_r, 4, 4);
+    assert!(corner_r[0] > 230 && corner_r[2] < 20, "rotated sky should be +X red, got {corner_r:?}");
+
+    // Camera translation only: same rotation plus non-zero translation row.
+    let translated = sky_scene([
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0, 0.0],
+        [50.0, -30.0, 120.0, 1.0],
+    ]);
+    let frame_t = renderer.render(&translated).expect("translated sky frame");
+    let corner_t = cs_acceptance::color_at(&frame_t, 4, 4);
+    assert_eq!(corner_t, corner_r, "translation must not change sky direction or cause parallax");
 }

@@ -517,10 +517,12 @@ fn standard_harness_drives_real_dx12_and_writes_evidence_manifest() {
             record.depth_covered_pixels, record.identified_pixels,
             "{code} depth/id coverage mismatch"
         );
-        assert!(
-            record.png_path.is_some(),
-            "{code} harness png must be written"
-        );
+        if case_png_dir.is_some() {
+            assert!(
+                record.png_path.is_some(),
+                "{code} harness png must be written when CS_EVIDENCE_DIR is set"
+            );
+        }
         let (backend, frame) = render(&scene);
         if let Some(dir) = &case_png_dir {
             write_case_evidence(dir, code, name, &scene, &backend, &frame, &run);

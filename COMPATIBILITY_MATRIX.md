@@ -9,7 +9,7 @@
 | ReHLDS | 行为参考 | 未拉取、未运行 | 未对照 |
 | HLSDK Portable | 行为参考 | 未拉取、未运行 | 未对照 |
 | TrenchBroom | 行为参考（实体/天空间编辑语义） | 未拉取、未运行 | 未对照 |
-| Boost `sparkle-renderer`（`dev` `0e3d8a87e1282728463e55a8a8e6cc0d35695c72`） | 正式三维场景渲染、DX12 驻留、生成捕获 PNG | 本机 DX12 测试与真实地图启动/捕获；`cargo check -p sparkle-renderer --features dx12,png` 通过；产品固定到该修订 | 通过；`cs-game` 正式依赖树不再含 `sparkle-harness` |
+| Boost `sparkle-renderer`（`dev` `8677056f8b3f3429a4a62f54450fcfb75b7e1fb7`） | 正式三维场景渲染、DX12 驻留、生成捕获 PNG、六方向天空 pass | 本机 DX12 测试与真实地图启动/捕获；产品固定到该修订 | 通过；`cs-game` 正式依赖树不再含 `sparkle-harness` |
 | Boost `sparkle-harness` | 仅作为验收测试驱动和只读观察（`Dx12Scene3dRenderer::render` 显式读回用于逐像素断言） | `cs-acceptance` 的 `dx12` 特性使用；不在 `cs-game` 正式依赖闭包 | 通过；launch 走 `present_scene`，`full_readbacks=0` |
 | CounterStrike 产品运行时 `cs-runtime` | 唯一权威会话、60 Hz 固定步、暂停/失焦/退出/重开 | 单元测试、report、capture、launch、桌面窗口共用 `SessionDescriptor` + `CsRuntime` | 通过（见 ACCEPTANCE.md 实测数据） |
 
@@ -19,6 +19,6 @@
 |---|---|---|---|
 | worldspawn 普通贴图 | `Opaque`/`Masked` 按 WAD 纹理 alpha | 普通 alpha 或 0.5 cutoff | 与普通刷子实体按贴图合批 |
 | `func_illusionary` + `rendermode=5` | `Additive`，alpha=`renderamt/255` | 独立材质，不写深度、`LESS_EQUAL` 深度测试、在 opaque 后绘制 | 每个模型独立对象，Havana 10 个实体 / 60 面 |
-| 其他刷子实体（`func_wall`、`func_door` 等） | 继续按贴图 `Opaque`/`Masked`，几何保留 | 与 worldspawn 合批，避免拆成数百 draw call；不再误记为不支持而丢弃 | 本轮未逐实体展开 `rendermode` 2/4 的高级颜色/固体变体，列为后续项 |
-| `sky` 贴图面 | `MaterialKind::Sky`，无普通纹理 | 独立天空对象，用纯色天空材质绘制；不再与工具面一起排除 | 六方向 cubemap、旋转/平移视差环境尚未实现，列为未关闭项 |
+| 其他刷子实体（`func_wall`、`func_door` 等） | 按 `rendermode` 保留：0 普通按贴图 `Opaque`/`Masked` 合批；2/4 为独立 `Alpha`（`renderamt/255`）；5 为 `Additive` | 几何保留，mode2/4/5 各自分桶，避免同纹理多状态丢失；不再误记为不支持而丢弃 | 通过；mode2/4 独立材质使对象数上升并已计入报告 |
+| `sky` 贴图面 / `worldspawn.skyname` | `MaterialKind::Sky` 仅作场景分类与资产归属；worldspawn `skyname` 提取并核对六向 `gfx/env/<name>{ft,bk,lf,rt,up,dn}.tga` | 天空面不按普通几何绘制，由 `SceneSky` 程序化六向环境 pass 覆盖；旋转随相机、平移无视差、不写 object id/深度 | 环境 pass 通过；真实 TGA 解码为 cubemap 与缺方向渲染夹具尚未实现 |
 | `clip`/`aaatrigger`/`null`/`origin` | 工具面 | 排除并记入 `AssetReport.issues` | 不进入场景 |

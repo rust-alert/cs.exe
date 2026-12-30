@@ -9,7 +9,7 @@ use cs_scene::{Scene, Transform};
 use cs_types::{MaterialKind, MeshVertex, TextureKind, Vec3};
 use sparkle_renderer::scene3d::{
     Dx12Scene3dRenderer, Scene3d, Scene3dBlend, Scene3dFrame, Scene3dGeometry, Scene3dInstance, Scene3dMaterial,
-    Scene3dRenderer, Scene3dTexture, Scene3dView, write_rgba_png,
+    Scene3dRenderer, Scene3dSky, Scene3dTexture, Scene3dView, write_rgba_png,
 };
 
 pub const DEFAULT_CAPTURE_WIDTH: u32 = 1280;
@@ -66,6 +66,11 @@ pub fn scene_to_scene3d_view_at(
         .collect::<std::collections::BTreeMap<_, _>>();
 
     for (index, object) in scene.objects.iter().enumerate() {
+        // 天空面是环境背景而非实体内壁：由统一的六方向天空 pass 绘制，
+        // 不把 sky 纹理面当作不透明几何覆盖在环境之前。
+        if object.material == MaterialKind::Sky {
+            continue;
+        }
         let id = index as u64 + 1;
         let positions: Vec<[f32; 3]> = object.vertices.iter().map(|v| v.position).collect();
         let uvs: Vec<[f32; 2]> = object.vertices.iter().map(|v| v.uv).collect();
@@ -90,6 +95,16 @@ pub fn scene_to_scene3d_view_at(
 
         let (blend, rgba, texture, lightmap, alpha_cutoff) = match object.material {
             MaterialKind::Sky => (Scene3dBlend::Alpha, [0.18, 0.34, 0.56, 1.0], None, None, None),
+            MaterialKind::Alpha => {
+                let ((width, height, rgba), _) = texture_for(scene, &texture_index, object)?;
+                (
+                    Scene3dBlend::Alpha,
+                    [1.0, 1.0, 1.0, object.opacity.clamp(0.0, 1.0)],
+                    Some(Scene3dTexture { width, height, rgba }),
+                    lightmap_texture(object, light_time_seconds),
+                    None,
+                )
+            }
             MaterialKind::Additive => {
                 let ((width, height, rgba), _) = texture_for(scene, &texture_index, object)?;
                 (
@@ -140,7 +155,18 @@ pub fn scene_to_scene3d_view_at(
             eye, yaw_rad, pitch_rad, width, height,
         ),
     };
-    Scene3d::new(view, geometries, materials, instances).map_err(|e| e.to_string())
+    Scene3d::new(view, geometries, materials, instances)
+        .and_then(|scene3d| {
+            scene3d.with_sky(Scene3dSky {
+                positive_x: [0.24, 0.44, 0.72, 1.0],
+                negative_x: [0.30, 0.50, 0.76, 1.0],
+                positive_y: [0.08, 0.24, 0.62, 1.0],
+                negative_y: [0.14, 0.16, 0.18, 1.0],
+                positive_z: [0.28, 0.48, 0.74, 1.0],
+                negative_z: [0.22, 0.40, 0.68, 1.0],
+            })
+        })
+        .map_err(|e| e.to_string())
 }
 
 /// 仅更新已驻留场景的视图投影，不重建几何、材质或复制纹理。

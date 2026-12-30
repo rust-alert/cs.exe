@@ -128,7 +128,7 @@ impl Scene {
                     source_model: mesh.source_model,
                     entity_class: mesh.entity_class.clone(),
                     material: mesh.material,
-                    opacity: if mesh.material == MaterialKind::Additive {
+                    opacity: if matches!(mesh.material, MaterialKind::Additive | MaterialKind::Alpha) {
                         mesh.opacity
                     } else {
                         1.0
@@ -348,7 +348,7 @@ impl Scene {
         let r = &self.asset_report;
         let _ = write!(
             s,
-            "\"source_faces\":{},\"accepted_faces\":{},\"excluded_faces\":{},\"missing_resources\":{},\"unsupported_features\":{},\"invalid_references\":{},\"renderable_meshes\":{},\"fullbright_faces\":{},\"sky_faces\":{},\"additive_faces\":{},\"models\":{},\"entity_models\":{},\"unclassified_faces\":{},\"complete\":{},\"strictly_valid\":{}",
+            "\"source_faces\":{},\"accepted_faces\":{},\"excluded_faces\":{},\"missing_resources\":{},\"unsupported_features\":{},\"invalid_references\":{},\"renderable_meshes\":{},\"fullbright_faces\":{},\"sky_faces\":{},\"additive_faces\":{},\"models\":{},\"entity_models\":{},\"sky_name\":{},\"sky_texture_directions_present\":{},\"unclassified_faces\":{},\"complete\":{},\"strictly_valid\":{}",
             r.source_faces,
             r.accepted_faces,
             r.excluded_faces,
@@ -361,6 +361,11 @@ impl Scene {
             r.additive_faces,
             r.models,
             r.entity_models,
+            r.sky_name
+                .as_ref()
+                .map(|name| format!("\"{}\"", name.replace('"', "\\\"")))
+                .unwrap_or_else(|| "null".to_string()),
+            r.sky_texture_directions_present,
             r.unclassified_faces(),
             r.is_complete(),
             r.is_strictly_valid()
