@@ -224,7 +224,9 @@ fn command_capture(options: &Options) -> Result<(), Failure> {
     {
         let layout = discover_install(options.path.as_deref()).map_err(Failure::from)?;
         let scene = load_scene(&layout, options, true)?;
-        scene.validate_strict()?;
+        if !options.lenient {
+            scene.validate_strict()?;
+        }
         let descriptor = session_descriptor(
             &scene,
             present::DEFAULT_CAPTURE_WIDTH,
@@ -492,7 +494,7 @@ fn print_help() {
          counterstrike inspect  [--path <Half-Life>] [--map <name>] [--lenient]\n  \
          counterstrike validate [--path <Half-Life>] [--map <name>]\n  \
          counterstrike report   [--path <Half-Life>] [--map <name>] [--steps <n>] [--out <file>]\n  \
-         counterstrike capture  [--path <Half-Life>] [--map <name>] [--out <file>]\n  \
+         counterstrike capture  [--path <Half-Life>] [--map <name>] [--out <file>] [--lenient]\n  \
          counterstrike launch   [--path <Half-Life>] [--map <name>] [--frames <n>]\n\n\
          半条命安装根必须包含 hl.exe、cstrike/ 与 valve/gfx/palette.lmp。"
     );
