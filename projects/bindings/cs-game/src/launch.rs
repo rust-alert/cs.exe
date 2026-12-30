@@ -515,7 +515,8 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
         .unwrap_or_else(|| "null".to_string());
     let snapshot = runtime.snapshot_json();
     Ok(format!(
-        "{{\"command\":\"launch\",\"exit_code\":0,\"passed\":true,\"map\":\"{}\",\"window_created\":true,\"present_mode\":\"dxgi-swapchain\",\"width\":{},\"height\":{},\"max_frames\":{},\"ticks\":{},\"presented_frames\":{},\"rendered_frames\":{},\"full_readbacks\":{},\"quit_reason\":\"{}\",\"steps\":{},\"backend\":\"{}\",\"device\":\"{}\",\"draw_calls\":{},\"triangles\":{},\"resize_rebuilds\":{},\"minimized_poll_ticks\":{},\"minimized_presented_frames\":{},\"presented_after_resume\":{},\"resident_stats\":{},\"snapshot\":{}}}",
+        "{{\"command\":\"launch\",\"exit_code\":0,\"passed\":true,\"build\":{},\"map\":\"{}\",\"window_created\":true,\"present_mode\":\"dxgi-swapchain\",\"width\":{},\"height\":{},\"max_frames\":{},\"ticks\":{},\"presented_frames\":{},\"rendered_frames\":{},\"full_readbacks\":{},\"quit_reason\":\"{}\",\"steps\":{},\"backend\":\"{}\",\"device\":\"{}\",\"draw_calls\":{},\"triangles\":{},\"resize_rebuilds\":{},\"minimized_poll_ticks\":{},\"minimized_presented_frames\":{},\"presented_after_resume\":{},\"resident_stats\":{},\"snapshot\":{}}}",
+        crate::identity::build_identity_json(),
         crate::json_escape(&scene.name),
         current_size[0],
         current_size[1],

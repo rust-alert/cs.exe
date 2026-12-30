@@ -4,20 +4,18 @@
 //! 图形呈现与截图经后续 Sparkle 三维 Harness 接口接入，不用旧窗口循环冒充。
 
 use std::{
-    fmt::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use cs_assets::{InstallLayout, LoadOptions, discover_install, load_map, resolve_install};
-use cs_runtime::{CsRuntime, KEY_D, KEY_TAB, KEY_W, SessionDescriptor};
+use cs_game::identity::build_identity_json;
+use cs_game::{descriptor_json, json_escape, session_descriptor};
+#[cfg(feature = "dx12")]
+use cs_game::{launch, present};
+use cs_runtime::{CsRuntime, KEY_D, KEY_TAB, KEY_W};
 use cs_scene::Scene;
 use cs_types::AssetError;
-
-#[cfg(feature = "dx12")]
-mod launch;
-#[cfg(feature = "dx12")]
-mod present;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -196,8 +194,9 @@ fn command_report(options: &Options) -> Result<(), Failure> {
 
     let passed = scene.asset_report.is_strictly_valid() && fixed_consistent && display_consistent;
     let json = format!(
-        "{{\"command\":\"report\",\"exit_code\":0,\"passed\":{},\"map\":{},\"session\":{},\"runtime\":{{\"fixed_steps\":{},\"fixed_consistent\":{},\"fixed_digest\":\"{}\",\"display_600_consistent\":{},\"display_digests\":[\"{}\",\"{}\",\"{}\"]}}}}",
+        "{{\"command\":\"report\",\"exit_code\":0,\"passed\":{},\"build\":{},\"map\":{},\"session\":{},\"runtime\":{{\"fixed_steps\":{},\"fixed_consistent\":{},\"fixed_digest\":\"{}\",\"display_600_consistent\":{},\"display_digests\":[\"{}\",\"{}\",\"{}\"]}}}}",
         passed,
+        build_identity_json(),
         scene.report_json(),
         descriptor_json(&descriptor),
         steps,
@@ -261,7 +260,8 @@ fn command_capture(options: &Options) -> Result<(), Failure> {
         let capture_json = present::write_capture(&out, &captured).map_err(Failure::Asset)?;
         let manifest_path = out.with_extension("capture.json");
         let manifest = format!(
-            "{{\"command\":\"capture\",\"exit_code\":0,\"passed\":true,\"map\":\"{}\",\"session\":{},\"step\":{},\"camera_step\":{},\"frame_step\":{},\"light_step\":{},\"digest\":\"{}\",\"scene\":{},\"capture\":{}}}",
+            "{{\"command\":\"capture\",\"exit_code\":0,\"passed\":true,\"build\":{},\"map\":\"{}\",\"session\":{},\"step\":{},\"camera_step\":{},\"frame_step\":{},\"light_step\":{},\"digest\":\"{}\",\"scene\":{},\"capture\":{}}}",
+            build_identity_json(),
             json_escape(&scene.name),
             descriptor_json(&descriptor),
             runtime.steps_committed(),
@@ -307,40 +307,6 @@ fn command_launch(options: &Options) -> Result<(), Failure> {
             "launch 需要以 dx12 特性构建（cargo build --features dx12）".to_string(),
         ))
     }
-}
-
-fn session_descriptor(scene: &Scene, width: u32, height: u32) -> SessionDescriptor {
-    let content_identity = format!(
-        "{}:{}:{}",
-        scene.name, scene.asset_report.source_faces, scene.asset_report.renderable_meshes
-    );
-    SessionDescriptor::new(
-        content_identity,
-        scene.digest(),
-        scene.spawn_eye,
-        scene.spawn_yaw_rad,
-        width,
-        height,
-    )
-}
-
-fn descriptor_json(descriptor: &SessionDescriptor) -> String {
-    format!(
-        "{{\"content_identity\":\"{}\",\"scene_identity\":\"{}\",\"spawn_eye\":[{:.6},{:.6},{:.6}],\"spawn_yaw\":{:.6},\"spawn_pitch\":{:.6},\"fixed_hz\":{},\"max_steps_per_frame\":{},\"viewport\":[{},{}],\"initial_grab\":{},\"initial_paused\":{}}}",
-        json_escape(&descriptor.content_identity),
-        json_escape(&descriptor.scene_identity),
-        descriptor.spawn_eye.x,
-        descriptor.spawn_eye.y,
-        descriptor.spawn_eye.z,
-        descriptor.spawn_yaw_rad,
-        descriptor.spawn_pitch_rad,
-        descriptor.fixed_hz,
-        descriptor.max_steps_per_frame,
-        descriptor.viewport_width,
-        descriptor.viewport_height,
-        descriptor.initial_grab,
-        descriptor.initial_paused
-    )
 }
 
 fn schedule_fixture(runtime: &mut CsRuntime) -> Result<(), Failure> {
@@ -506,24 +472,6 @@ fn print_help() {
          counterstrike launch   [--path <Half-Life>] [--map <name>] [--frames <n>] [--out <file>]\n\n\
          半条命安装根必须包含 hl.exe、cstrike/ 与 valve/gfx/palette.lmp。"
     );
-}
-
-fn json_escape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[allow(dead_code)]

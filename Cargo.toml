@@ -25,6 +25,7 @@ cs-types = { path = "projects/engine/cs-types" }
 cs-assets = { path = "projects/engine/cs-assets" }
 cs-scene = { path = "projects/engine/cs-scene" }
 cs-runtime = { path = "projects/engine/cs-runtime" }
+cs-game = { path = "projects/bindings/cs-game" }
 
 # One pinned Sparkle revision for every CounterStrike crate.
 sparkle-types = { git = "https://github.com/oovm/boost.rs.git", rev = "cb62a0cf410a73f42063e96ded70fb39a3d497c1", package = "sparkle-types" }

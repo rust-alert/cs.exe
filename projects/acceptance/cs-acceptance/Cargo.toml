@@ -7,13 +7,14 @@ publish = false
 
 [features]
 default = []
-dx12 = ["sparkle-harness/dx12"]
+dx12 = ["sparkle-harness/dx12", "cs-game/dx12", "dep:cs-game"]
 
 [dependencies]
 cs-types = { workspace = true }
 cs-assets = { workspace = true }
 cs-scene = { workspace = true }
 cs-runtime = { workspace = true }
+cs-game = { workspace = true, optional = true }
 sparkle-harness = { workspace = true, default-features = false }
 sparkle-runtime = { workspace = true }
 data-binary-png = { workspace = true }

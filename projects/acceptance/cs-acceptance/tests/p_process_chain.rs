@@ -142,7 +142,14 @@ fn p01_p10_real_process_evidence_chain() {
     let readback_seq = number(&report, "\"readback_seq\":");
     let step = number(&report, "\"step\":");
     check_scenario_executed(readback_seq, step).expect("P03 real capture executed");
-    let required = ["headless.png", "headless.capture.json", "headless.object-id.png", "headless.depth.png"];
+    let required = [
+        "headless.png",
+        "headless.capture.json",
+        "headless.object-id.png",
+        "headless.depth.png",
+        "headless.object-id.u32",
+        "headless.depth.f32",
+    ];
     check_required_files(&headless_dir, &required).expect("P06 real capture evidence files");
     let visible = number(&report, "\"visible_pixels\":");
     let camera_step = number(&report, "\"camera_step\":");
@@ -160,9 +167,9 @@ fn p01_p10_real_process_evidence_chain() {
     check_assertions(assertions, true).expect("P02 real observed assertions");
     emit("P02", &format!("{{\"case\":\"P02\",\"real_process\":true,\"passed\":true,\"assertions\":{assertions},\"sources\":[\"validate\",\"capture\"]}}"));
     emit("P03", &format!("{{\"case\":\"P03\",\"real_process\":true,\"passed\":true,\"command\":\"capture\",\"readback_seq\":{readback_seq},\"step\":{step}}}"));
-    emit("P06", "{\"case\":\"P06\",\"real_process\":true,\"passed\":true,\"files\":[\"headless.png\",\"headless.capture.json\",\"headless.object-id.png\",\"headless.depth.png\"]}");
+    emit("P06", "{\"case\":\"P06\",\"real_process\":true,\"passed\":true,\"files\":[\"headless.png\",\"headless.capture.json\",\"headless.object-id.png\",\"headless.depth.png\",\"headless.object-id.u32\",\"headless.depth.f32\"]}");
     emit("P07", &format!("{{\"case\":\"P07\",\"real_process\":true,\"passed\":true,\"visible_pixels\":{visible},\"total_pixels\":{}}}", width * height));
-    emit("P08", &format!("{{\"case\":\"P08\",\"real_process\":true,\"passed\":true,\"positive_missing\":{missing},\"visible_pixels\":{visible},\"negative_missing_sky_lenient_fixture\":\"cs7-missing-sky\"}}"));
+    emit("P08", &format!("{{\"case\":\"P08\",\"real_process\":true,\"passed\":true,\"positive_missing\":{missing},\"visible_pixels\":{visible},\"negative_missing_sky_lenient_fixture\":\"{}\"}}", std::env::var_os("CS_EVIDENCE_DIR").map(|_| "CS_EVIDENCE_DIR/gate8/missing-sky").unwrap_or("cs7-missing-sky")));
 
     // P05: generic real child process exceeding deadline is killed and reaped.
     let timeout_ms = 200u64;
@@ -176,10 +183,22 @@ fn p01_p10_real_process_evidence_chain() {
     let age = started.elapsed().as_millis() as u64;
     let reclaimed = wait_reclaims(&mut worker);
     check_worker_timeout(age, timeout_ms, reclaimed).expect("P05 worker timeout reclaimed");
-    emit("P05", &format!("{{\"case\":\"P05\",\"real_process\":true,\"passed\":true,\"role\":\"generic-timeout-worker\",\"heartbeat_age_ms\":{age},\"timeout_ms\":{timeout_ms},\"reclaimed\":{reclaimed}}}"));
+    emit("P05", &format!("{{\"case\":\"P05\",\"real_process\":true,\"passed\":true,\"role\":\"generic-timeout-worker\",\"product_worker\":false,\"boundary\":\"产品当前无独立 worker 子进程；本项只覆盖本测试派生的通用子进程超时回收，不计为产品 worker 回收通过\",\"heartbeat_age_ms\":{age},\"timeout_ms\":{timeout_ms},\"reclaimed\":{reclaimed}}}"));
 
-    // P08 negative: use real missing-sky lenient capture report when present.
-    let fallback = cwd.join("../.acceptance/cs7-missing-sky/cs_italy-fallback.capture.json");
+    // P08 negative: use real missing-sky lenient capture report when present（优先本轮 CS_EVIDENCE_DIR 下的 gate8 夹具）。
+    let evidence_base = std::env::var_os("CS_EVIDENCE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cwd.join("../.acceptance"));
+    let fallback_candidates = [
+        evidence_base.join("gate8/missing-sky/cs_italy-fallback.capture.json"),
+        evidence_base.join("../gate8/missing-sky/cs_italy-fallback.capture.json"),
+        cwd.join("../.acceptance/cs7-missing-sky/cs_italy-fallback.capture.json"),
+    ];
+    let fallback = fallback_candidates
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+        .unwrap_or_else(|| fallback_candidates[2].clone());
     if let Ok(text) = fs::read_to_string(&fallback) {
         let missing = number(&text, "\"missing_resources\":");
         let visible = number(&text, "\"visible_pixels\":");
@@ -189,15 +208,20 @@ fn p01_p10_real_process_evidence_chain() {
         emit("P08_NEGATIVE", &format!("{{\"case\":\"P08-negative\",\"real_process\":true,\"passed\":true,\"missing_resources\":{missing},\"visible_pixels\":{visible},\"error_code\":\"{}\",\"message\":\"{}\"}}", error.code, error.message.replace('"', "'")));
     }
 
-    // P10: real window diff report (H12) when present: hashes equal + nonzero step.
-    let window = cwd.join("../.acceptance/cs7-window-lifecycle/verify-window.json");
-    if let Ok(text) = fs::read_to_string(&window) {
+    // P10: real window diff report (H12) when present: hashes equal + nonzero step（优先本轮 gate8 报告）。
+    let window_candidates = [
+        evidence_base.join("gate8/window-lifecycle/verify-window.json"),
+        evidence_base.join("../gate8/window-lifecycle/verify-window.json"),
+        cwd.join("../.acceptance/cs7-window-lifecycle/verify-window.json"),
+    ];
+    if let Some(window) = window_candidates.into_iter().find(|path| path.is_file()) {
+        let text = fs::read_to_string(&window).expect("read window report");
         let has_diff = text.contains("\"pixel_bytes_equal\": true") && text.contains("before_minimize_bmp_sha256") && text.contains("after_restore_bmp_sha256");
         let passed_rounds = text.matches("\"passed\": true").count();
         assert!(has_diff && passed_rounds >= 2);
         let step = number(&text, "\"presented_frames\":");
         check_final_report(true, has_diff, passed_rounds as u32, step).expect("P10 real window diff report");
-        emit("P10", &format!("{{\"case\":\"P10\",\"real_process\":true,\"passed\":true,\"source\":\"cs7-window-lifecycle/verify-window.json\",\"assertions\":{passed_rounds},\"step\":{step},\"has_diff_report\":true}}"));
+        emit("P10", &format!("{{\"case\":\"P10\",\"real_process\":true,\"passed\":true,\"source\":\"{}\",\"assertions\":{passed_rounds},\"step\":{step},\"has_diff_report\":true}}", window.display()));
     }
 
     let _ = fs::remove_dir_all(&headless_dir);

@@ -207,7 +207,14 @@ pub fn update_lightmaps(scene3d: &mut Scene3d, scene: &Scene, light_time_seconds
             continue;
         };
         let rgba = animation.blend_rgba(light_time_seconds);
-        let Some(material) = scene3d.materials.get_mut(index) else {
+        // 呈现层跳过天空面后 materials 与 scene.objects 不再同下标：必须按对象身份（instance.object_id）
+        // 找到对应实例，再按 instance.material 定位已驻留材质，不能把 scene.objects 下标直接当材质下标。
+        let object_id = (index + 1) as u32;
+        let Some(instance) = scene3d.instances.iter().find(|i| i.object_id == object_id) else {
+            continue;
+        };
+        let material_id = instance.material;
+        let Some(material) = scene3d.materials.iter_mut().find(|m| m.id == material_id) else {
             continue;
         };
         let same = material
@@ -383,7 +390,10 @@ pub fn render_with(
     Ok(CapturedFrame { frame, backend })
 }
 
-/// 写出颜色 PNG、对象 ID PNG（灰度）与深度 PNG（灰度量化），并返回 JSON 摘要。
+/// 写出颜色 PNG、对象 ID 原始 `u32` / 深度原始 `f32` 精确目标，以及供人眼预览的灰度 PNG。
+///
+/// PNG 预览把对象 ID 截断到低 8 位、把深度量化到 8 位，只用于快速观察；
+/// 机器比较必须使用 `*.object-id.u32`（紧致行主序小端 u32）与 `*.depth.f32`（紧致行主序小端 f32）。
 pub fn write_capture(out: &Path, captured: &CapturedFrame) -> Result<String, String> {
     let frame = &captured.frame;
     if let Some(parent) = out.parent() {
@@ -410,6 +420,21 @@ pub fn write_capture(out: &Path, captured: &CapturedFrame) -> Result<String, Str
     }
     write_rgba_png(Path::new(&depth_path), frame.width, frame.height, &depth)
         .map_err(|e| format!("write {depth_path}: {e}"))?;
+
+    // 原始精度：对象 ID 完整 u32 与深度原始 f32，小端紧致排列。
+    let id_raw_path = format!("{}.object-id.u32", stem.display());
+    let mut id_raw = Vec::with_capacity(frame.object_ids.len() * 4);
+    for id in &frame.object_ids {
+        id_raw.extend_from_slice(&id.to_le_bytes());
+    }
+    std::fs::write(&id_raw_path, &id_raw).map_err(|e| format!("write {id_raw_path}: {e}"))?;
+    let depth_raw_path = format!("{}.depth.f32", stem.display());
+    let mut depth_raw = Vec::with_capacity(frame.depth.len() * 4);
+    for d in &frame.depth {
+        depth_raw.extend_from_slice(&d.to_le_bytes());
+    }
+    std::fs::write(&depth_raw_path, &depth_raw)
+        .map_err(|e| format!("write {depth_raw_path}: {e}"))?;
 
     let visible = frame
         .color
@@ -448,7 +473,7 @@ pub fn write_capture(out: &Path, captured: &CapturedFrame) -> Result<String, Str
         .collect::<Vec<_>>()
         .join(",");
     Ok(format!(
-        "{{\"backend\":\"{}\",\"device\":\"{}\",\"width\":{},\"height\":{},\"submit_seq\":{},\"readback_seq\":{},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"visible_pixels\":{},\"identified_pixels\":{},\"depth_min\":{:.6},\"depth_max\":{:.6},\"top_object_ids\":[{}],\"color_png\":\"{}\",\"object_id_png\":\"{}\",\"depth_png\":\"{}\"}}",
+        "{{\"backend\":\"{}\",\"device\":\"{}\",\"width\":{},\"height\":{},\"submit_seq\":{},\"readback_seq\":{},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"visible_pixels\":{},\"identified_pixels\":{},\"depth_min\":{:.6},\"depth_max\":{:.6},\"top_object_ids\":[{}],\"color_png\":\"{}\",\"object_id_png\":\"{}\",\"depth_png\":\"{}\",\"object_id_raw\":\"{}\",\"depth_raw\":\"{}\",\"pixels\":{}}}",
         json_escape(&captured.backend),
         json_escape(&frame.device),
         frame.width,
@@ -473,7 +498,10 @@ pub fn write_capture(out: &Path, captured: &CapturedFrame) -> Result<String, Str
         top_ids,
         json_escape(&out.display().to_string()),
         json_escape(&id_path),
-        json_escape(&depth_path)
+        json_escape(&depth_path),
+        json_escape(&id_raw_path),
+        json_escape(&depth_raw_path),
+        id_raw.len()
     ))
 }
 
@@ -518,6 +546,54 @@ mod tests {
         let bright = expose_light([1.0, 1.0, 1.0]);
         assert_eq!(bright, [1.0, 1.0, 1.0]);
         assert_eq!(expose_light([0.0, f32::NAN, 2.0]), [0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn raw_capture_preserves_object_ids_beyond_255_and_full_depth_precision() {
+        // 反例：8-bit PNG 预览无法区分 256 与 0；原始 u32 必须逐一还原。
+        let ids = vec![0u32, 1, 255, 256, 257, 300, 0xDEAD_BEEFu32];
+        let depths = vec![1.0f32, 0.0, 0.5, 0.123_456_79, 0.999_999, 0.333_333_34, 0.000_1];
+        let width = 7u32;
+        let height = 1u32;
+        let color = vec![7u8; (width * height * 4) as usize];
+        let frame = Scene3dFrame::new(width, height, color, ids.clone(), depths.clone())
+            .expect("frame accepts matching target lengths");
+        let captured = CapturedFrame {
+            frame,
+            backend: "test".to_string(),
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "cs-game-raw-capture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let out = dir.join("frame.png");
+        let summary = write_capture(&out, &captured).expect("capture written");
+        assert!(summary.contains("object_id_raw"));
+        assert!(summary.contains("depth_raw"));
+
+        let raw_ids = std::fs::read(dir.join("frame.object-id.u32")).expect("raw ids file");
+        assert_eq!(raw_ids.len(), ids.len() * 4);
+        let restored: Vec<u32> = raw_ids
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert_eq!(restored, ids, "full u32 object ids must round-trip");
+
+        let raw_depth = std::fs::read(dir.join("frame.depth.f32")).expect("raw depth file");
+        assert_eq!(raw_depth.len(), depths.len() * 4);
+        let restored_depth: Vec<f32> = raw_depth
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        for (got, want) in restored_depth.iter().zip(depths.iter()) {
+            assert_eq!(got.to_bits(), want.to_bits(), "depth must round-trip bit-exactly");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

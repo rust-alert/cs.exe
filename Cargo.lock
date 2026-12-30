@@ -79,6 +79,7 @@ name = "cs-acceptance"
 version = "0.1.0"
 dependencies = [
  "cs-assets",
+ "cs-game",
  "cs-runtime",
  "cs-scene",
  "cs-types",
