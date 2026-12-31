@@ -299,3 +299,66 @@ impl AssetReport {
                 .unwrap_or(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_report() -> AssetReport {
+        AssetReport {
+            source_faces: 7,
+            accepted_faces: 6,
+            excluded_faces: 1,
+            missing_resources: 0,
+            unsupported_features: 0,
+            invalid_references: 0,
+            renderable_meshes: 1,
+            fullbright_faces: 0,
+            sky_faces: 1,
+            additive_faces: 0,
+            models: 1,
+            entity_models: 0,
+            sky_name: Some("green".to_string()),
+            sky_texture_directions_present: 6,
+            missing_sky_resources: 0,
+            sky_atlas_loaded: true,
+            issues: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn classification_overcount_and_overflow_never_report_complete() {
+        let mut report = valid_report();
+        assert!(report.classification_balanced());
+        assert_eq!(report.unclassified_faces(), 0);
+        assert!(report.is_complete());
+        report.accepted_faces += 1;
+        assert_eq!(report.classified_faces(), Some(8));
+        assert!(!report.classification_balanced());
+        assert_eq!(report.unclassified_faces(), 0, "overcount must not wrap to a positive remainder");
+        assert!(!report.is_complete());
+        report.accepted_faces = usize::MAX;
+        assert_eq!(report.classified_faces(), None);
+        assert!(!report.classification_balanced());
+        assert!(!report.is_complete());
+    }
+
+    #[test]
+    fn strict_validity_requires_complete_sky_atlas_and_zero_missing_sky_resources() {
+        let mut report = valid_report();
+        assert!(report.is_strictly_valid());
+        report.sky_atlas_loaded = false;
+        assert!(!report.is_strictly_valid());
+        report.sky_atlas_loaded = true;
+        report.missing_sky_resources = 1;
+        assert!(!report.is_strictly_valid());
+        report.missing_sky_resources = 0;
+        report.sky_texture_directions_present = 5;
+        assert!(!report.is_strictly_valid());
+        report.sky_texture_directions_present = 6;
+        report.sky_name = None;
+        assert!(report.is_strictly_valid(), "maps without skyname do not require sky assets");
+        report.missing_sky_resources = 1;
+        assert!(!report.is_strictly_valid(), "missing sky resources always fail strict validity");
+    }
+}
