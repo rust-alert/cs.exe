@@ -49,12 +49,12 @@ fn boolean(text: &str, key: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn product_window_visible(pid: u32) -> bool {
+fn product_window_classes(pid: u32) -> Vec<String> {
     use std::ffi::c_void;
     #[repr(C)]
     struct Search {
         pid: u32,
-        found: bool,
+        classes: Vec<String>,
     }
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -68,18 +68,19 @@ fn product_window_visible(pid: u32) -> bool {
         let mut owner = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, &mut owner) };
         if owner == search.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
-            let mut buf = [0u16; 64];
-            let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), 64) };
-            if len > 0 && String::from_utf16_lossy(&buf[..len as usize]) == "CounterStrikeWindow" {
-                search.found = true;
-                return 0;
+            let mut buf = [0u16; 128];
+            let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), 128) };
+            if len > 0 {
+                search.classes.push(String::from_utf16_lossy(&buf[..len as usize]));
+            } else {
+                search.classes.push("<unknown-class>".to_string());
             }
         }
         1
     }
-    let mut search = Search { pid, found: false };
+    let mut search = Search { pid, classes: Vec::new() };
     unsafe { EnumWindows(callback, &mut search as *mut Search as isize) };
-    search.found
+    search.classes
 }
 
 fn wait_reclaims(child: &mut std::process::Child) -> bool {
@@ -120,19 +121,27 @@ fn p01_p10_real_process_evidence_chain() {
         .args(["capture", "--map", "cs_italy", "--out"]).arg(&headless_out)
         .stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("spawn headless capture");
     let mut polls = 0u32;
-    let mut observed = false;
+    let mut observed_classes: Vec<String> = Vec::new();
     loop {
         polls += 1;
         #[cfg(windows)]
-        { observed |= product_window_visible(child.id()); }
+        {
+            for class in product_window_classes(child.id()) {
+                if !observed_classes.contains(&class) {
+                    observed_classes.push(class);
+                }
+            }
+        }
         if child.try_wait().expect("poll capture").is_some() { break; }
         std::thread::yield_now();
     }
     let headless_status = child.wait().expect("wait capture");
     assert!(headless_status.success());
     assert!(polls > 0);
-    check_headless_window(observed).expect("P04 headless capture must not create visible CounterStrikeWindow");
-    emit("P04", &format!("{{\"case\":\"P04\",\"real_process\":true,\"passed\":true,\"command\":\"capture\",\"map\":\"cs_italy\",\"window_observed\":{observed},\"window_polls\":{polls}}}"));
+    let observed = !observed_classes.is_empty();
+    check_headless_window(observed).expect("P04 headless capture must not create any visible window, including unexpected classes");
+    let classes_json = format!("[{}]", observed_classes.iter().map(|c| format!("\"{}\"", c.replace('"', "'"))).collect::<Vec<_>>().join(","));
+    emit("P04", &format!("{{\"case\":\"P04\",\"real_process\":true,\"passed\":true,\"command\":\"capture\",\"map\":\"cs_italy\",\"window_observed\":{observed},\"unexpected_window_class\":{observed},\"observed_classes\":{classes_json},\"window_polls\":{polls}}}"));
 
     // P03/P06/P07/P08(positive)/P02: real capture report and files.
     let report_path = headless_out.with_extension("capture.json");
@@ -171,19 +180,33 @@ fn p01_p10_real_process_evidence_chain() {
     emit("P07", &format!("{{\"case\":\"P07\",\"real_process\":true,\"passed\":true,\"visible_pixels\":{visible},\"total_pixels\":{}}}", width * height));
     emit("P08", &format!("{{\"case\":\"P08\",\"real_process\":true,\"passed\":true,\"positive_missing\":{missing},\"visible_pixels\":{visible},\"negative_missing_sky_lenient_fixture\":\"{}\"}}", std::env::var_os("CS_EVIDENCE_DIR").map(|_| "CS_EVIDENCE_DIR/gate8/missing-sky").unwrap_or("cs7-missing-sky")));
 
-    // P05: generic real child process exceeding deadline is killed and reaped.
-    let timeout_ms = 200u64;
-    let mut worker = Command::new("powershell").args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("spawn timeout worker");
+    // P05: real product capture process used as a worker; kill and reap when it exceeds the deadline.
+    let timeout_ms = 25u64;
+    let worker_dir = scratch("product-worker");
+    let worker_out = worker_dir.join("worker.png");
+    let mut worker = Command::new(&exe)
+        .args(["capture", "--map", "cs_italy", "--out"])
+        .arg(&worker_out)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn product capture worker");
     let started = Instant::now();
+    let mut still_running_at_deadline = false;
     loop {
         if worker.try_wait().expect("poll worker").is_some() { break; }
-        if started.elapsed() >= Duration::from_millis(timeout_ms) { break; }
-        std::thread::sleep(Duration::from_millis(10));
+        if started.elapsed() >= Duration::from_millis(timeout_ms) {
+            still_running_at_deadline = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
     }
     let age = started.elapsed().as_millis() as u64;
     let reclaimed = wait_reclaims(&mut worker);
-    check_worker_timeout(age, timeout_ms, reclaimed).expect("P05 worker timeout reclaimed");
-    emit("P05", &format!("{{\"case\":\"P05\",\"real_process\":true,\"passed\":true,\"role\":\"generic-timeout-worker\",\"product_worker\":false,\"boundary\":\"产品当前无独立 worker 子进程；本项只覆盖本测试派生的通用子进程超时回收，不计为产品 worker 回收通过\",\"heartbeat_age_ms\":{age},\"timeout_ms\":{timeout_ms},\"reclaimed\":{reclaimed}}}"));
+    let after_reclaim = matches!(worker.try_wait(), Ok(Some(_)));
+    check_worker_timeout(age, timeout_ms, reclaimed).expect("P05 product worker timeout reclaimed");
+    assert!(reclaimed && after_reclaim, "timed-out product worker must be killed and reaped");
+    emit("P05", &format!("{{\"case\":\"P05\",\"real_process\":true,\"passed\":true,\"role\":\"product-capture-worker\",\"product_worker\":true,\"worker_executable\":\"counterstrike.exe\",\"worker_command\":\"capture --map cs_italy\",\"still_running_at_deadline\":{still_running_at_deadline},\"heartbeat_age_ms\":{age},\"timeout_ms\":{timeout_ms},\"reclaimed\":{reclaimed},\"reaped_after_kill\":{after_reclaim}}}"));
 
     // P08 negative: use real missing-sky lenient capture report when present（优先本轮 CS_EVIDENCE_DIR 下的 gate8 夹具）。
     let evidence_base = std::env::var_os("CS_EVIDENCE_DIR")
