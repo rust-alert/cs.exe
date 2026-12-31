@@ -308,6 +308,7 @@ pub fn load_bsp(
             .filter(|name| !name.trim().is_empty()),
         ..AssetReport::default()
     };
+    validate_entity_model_references(&parsed_entities, &models, &mut report);
     if let Some(sky_name) = report.sky_name.clone() {
         if let Ok(layout) = resolve_install(install_root_from_map(path)) {
             let missing = missing_sky_directions(&layout, &sky_name);
@@ -1549,6 +1550,43 @@ fn parse_entities(entities: &str) -> Vec<MapEntity> {
     out
 }
 
+fn validate_entity_model_references(entities: &[MapEntity], models: &[BspModel], report: &mut AssetReport) {
+    for entity in entities {
+        let Some(raw) = entity.properties.get("model") else {
+            continue;
+        };
+        let value = raw.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if value.starts_with('*') {
+            match value[1..].parse::<usize>() {
+                Ok(index) if index > 0 && index < models.len() => {}
+                Ok(index) if index >= models.len() => {
+                    report.invalid_references += 1;
+                    report.issues.push(AssetIssue {
+                        face_index: None,
+                        code: "invalid_entity_model_reference".to_string(),
+                        message: format!(
+                            "实体 {} 引用越界 BSP 模型 {value}（models={}）",
+                            entity.classname,
+                            models.len()
+                        ),
+                    });
+                }
+                _ => {
+                    report.invalid_references += 1;
+                    report.issues.push(AssetIssue {
+                        face_index: None,
+                        code: "invalid_entity_model_reference".to_string(),
+                        message: format!("实体 {} 的 BSP 模型引用无效：{value}", entity.classname),
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn entity_model_map(entities: &[MapEntity]) -> HashMap<usize, MapEntity> {
     let mut out = HashMap::new();
     for entity in entities {
@@ -1651,6 +1689,44 @@ pub use crate::palette as palette_access;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c03_out_of_range_and_malformed_entity_model_references_are_invalid() {
+        let entity = |classname: &str, model: &str| {
+            let mut properties = HashMap::new();
+            properties.insert("model".to_string(), model.to_string());
+            MapEntity { classname: classname.to_string(), properties }
+        };
+        let entities = vec![
+            entity("func_wall", "*1"),
+            entity("func_door", "*2"),
+            entity("func_breakable", "*3"),
+            entity("func_wall", "*0"),
+            entity("func_wall", "*not_a_number"),
+            entity("func_wall", ""),
+            entity("cycler", "models/props/crate.mdl"),
+        ];
+        // 只有索引 0..models.len() 可被 BSP 模型回查；越界与畸形 *N 必须显式记录。
+        let models: Vec<BspModel> = (0..3)
+            .map(|_| BspModel {
+                mins: [0.0; 3],
+                maxs: [0.0; 3],
+                origin: [0.0; 3],
+                headnode: [0; 4],
+                visleafs: 0,
+                firstface: 0,
+                numfaces: 0,
+            })
+            .collect();
+        let mut report = AssetReport::default();
+        validate_entity_model_references(&entities, &models, &mut report);
+        assert_eq!(report.invalid_references, 3);
+        assert_eq!(report.issues.len(), 3);
+        assert!(report.issues.iter().all(|issue| issue.code == "invalid_entity_model_reference"));
+        assert!(report.issues.iter().any(|issue| issue.message.contains("*3")));
+        assert!(report.issues.iter().any(|issue| issue.message.contains("*0")));
+        assert!(report.issues.iter().any(|issue| issue.message.contains("*not_a_number")));
+    }
 
     fn push_f32(buf: &mut Vec<u8>, v: f32) {
         buf.extend_from_slice(&v.to_le_bytes());
