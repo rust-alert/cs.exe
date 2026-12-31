@@ -173,17 +173,20 @@ impl Scene {
                     source_model: mesh.source_model,
                     entity_source: mesh.entity_class.clone(),
                 };
-                let texture_asset = texture.map(|tex| tex.asset_id.0).unwrap_or(u64::MAX);
-                // 身份由逻辑地图、模型、实体、材质使用与内容修订派生，不含枚举下标。
+                // 逻辑对象身份只由地图、模型、实体和源面集合派生；材质、可见性、
+                // 纹理内容修订和枚举下标都不能改写逻辑身份，它们由 content_revision 记录。
+                let mut identity_faces = mesh.face_indices.clone();
+                identity_faces.sort_unstable();
+                let mut face_bytes = Vec::with_capacity(identity_faces.len() * 8);
+                for face in &identity_faces {
+                    face_bytes.extend_from_slice(&(*face as u64).to_le_bytes());
+                }
                 let id = SceneObjectId(stable_id(&[
                     map.name.as_bytes(),
-                    b"object-v2",
+                    b"object-v3",
                     &(mesh.source_model as u64).to_le_bytes(),
                     mesh.entity_class.as_bytes(),
-                    &texture_asset.to_le_bytes(),
-                    mesh.material.as_str().as_bytes(),
-                    &mesh.opacity.to_bits().to_le_bytes(),
-                    &mesh.revision.to_le_bytes(),
+                    &face_bytes,
                 ]));
                 SceneObject {
                     id,
@@ -215,6 +218,8 @@ impl Scene {
                 }
             })
             .collect();
+        // 对象、模型定义与渲染编号都不依赖输入桶顺序，打乱批次后身份保持一致。
+        objects.sort_by_key(|object| object.id);
         let registry = assign_render_ids(&mut objects);
         let mut definitions: BTreeMap<ModelKey, ModelDefinition> = BTreeMap::new();
         for object in &objects {
@@ -228,7 +233,12 @@ impl Scene {
             definition.object_ids.push(object.id);
             definition.face_indices.extend(object.face_indices.iter().copied());
         }
-        let model_definitions = definitions.into_values().collect();
+        let mut model_definitions: Vec<ModelDefinition> = definitions.into_values().collect();
+        for definition in &mut model_definitions {
+            definition.object_ids.sort();
+            definition.face_indices.sort_unstable();
+            definition.face_indices.dedup();
+        }
         let asset_report = map.report.clone();
         let sky_colors = map.sky_colors;
         let sky_atlas = map.sky_atlas;
@@ -445,6 +455,13 @@ impl Scene {
             parts.extend_from_slice(&object.opacity.to_bits().to_le_bytes());
             parts.extend_from_slice(&object.vertices.len().to_le_bytes());
             parts.extend_from_slice(&(object.visible as u8).to_le_bytes());
+            for value in object.transform.translation {
+                parts.extend_from_slice(&value.to_bits().to_le_bytes());
+            }
+            parts.extend_from_slice(&object.transform.rotation_y_rad.to_bits().to_le_bytes());
+            for value in object.transform.scale {
+                parts.extend_from_slice(&value.to_bits().to_le_bytes());
+            }
         }
         for texture in &self.textures {
             parts.extend_from_slice(&texture.asset_id.0.to_le_bytes());
@@ -599,13 +616,17 @@ fn assign_render_ids(objects: &mut [SceneObject]) -> SceneRegistry {
 }
 
 fn scene_texture(tex: &MapTexture) -> SceneTexture {
+    // 资产身份只记录逻辑来源（WAD 文件名，不含安装目录绝对路径）、名称与尺寸；
+    // 像素内容变化进入 content revision，而不是把资产身份或对象身份一起换掉。
+    let wad_name = tex.source_wad.file_name().unwrap_or_default().to_string_lossy();
     let asset_id = AssetId(stable_id(&[
         tex.name.as_bytes(),
         &tex.width.to_le_bytes(),
         &tex.height.to_le_bytes(),
-        tex.source_wad.to_string_lossy().as_bytes(),
+        wad_name.as_bytes(),
     ]));
     let scene_use_id = SceneObjectId(stable_id(&[b"use", &asset_id.0.to_le_bytes()]));
+    let revision = stable_id(&[b"texture-content-v1", &tex.rgba.len().to_le_bytes(), tex.rgba.as_ref()]);
     SceneTexture {
         asset_id,
         scene_use_id,
@@ -614,7 +635,7 @@ fn scene_texture(tex: &MapTexture) -> SceneTexture {
         height: tex.height,
         kind: tex.kind,
         source_wad: tex.source_wad.clone(),
-        revision: 1,
+        revision,
         rgba: Arc::clone(&tex.rgba),
     }
 }
@@ -649,4 +670,163 @@ fn json_escape(value: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cs_assets::{MapMesh, MapTexture};
+    use std::path::PathBuf;
+
+    fn vertex(x: f32) -> MeshVertex {
+        MeshVertex {
+            position: [x, 0.0, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0, 0.0],
+            lightmap_uv: [0.0, 0.0],
+            color: [1.0, 1.0, 1.0],
+        }
+    }
+
+    fn mesh(source_model: usize, faces: Vec<usize>, material: MaterialKind, opacity: f32) -> MapMesh {
+        let x = faces[0] as f32;
+        MapMesh {
+            source_model,
+            entity_class: "func_wall".to_string(),
+            texture_index: Some(0),
+            material,
+            opacity,
+            vertices: Arc::from(vec![vertex(x), vertex(x + 0.1), vertex(x + 0.2)]),
+            lightmap: None,
+            lightmap_animation: None,
+            local_aabb: cs_types::Aabb::from_min_max(Vec3::new(x, 0.0, 0.0), Vec3::new(x + 0.2, 0.0, 0.0)),
+            face_indices: faces,
+            revision: 1,
+        }
+    }
+
+    fn loaded_map(wad: &str, rgba: Vec<u8>) -> LoadedMap {
+        LoadedMap {
+            name: "cs_test".to_string(),
+            spawn_eye: Vec3::new(1.0, 2.0, 3.0),
+            spawn_yaw_rad: 0.0,
+            bounds: cs_types::Aabb::from_min_max(Vec3::ZERO, Vec3::new(4.0, 4.0, 4.0)),
+            textures: vec![MapTexture {
+                name: "wall".to_string(),
+                width: 4,
+                height: 4,
+                rgba: Arc::from(rgba),
+                kind: TextureKind::Opaque,
+                source_wad: PathBuf::from(wad),
+            }],
+            meshes: vec![
+                mesh(3, vec![0, 1], MaterialKind::Opaque, 1.0),
+                mesh(3, vec![2, 3], MaterialKind::Alpha, 0.5),
+            ],
+            report: AssetReport {
+                source_faces: 4,
+                accepted_faces: 4,
+                renderable_meshes: 2,
+                models: 2,
+                entity_models: 1,
+                ..AssetReport::default()
+            },
+            sky_colors: None,
+            sky_atlas: None,
+        }
+    }
+
+    #[test]
+    fn b05_b06_shared_model_definition_and_single_instance_override() {
+        let scene = Scene::from_map(loaded_map("C:/olds/cstrike/gfxtest.wad", vec![64; 64]));
+        scene.validate_strict().expect("shared model scene is valid");
+        assert_eq!(scene.textures.len(), 1, "两个材质使用必须共享同一纹理资产");
+        assert_eq!(scene.model_definitions.len(), 1, "两个实例共享一个模型定义");
+        assert_eq!(scene.model_definitions[0].object_ids.len(), 2);
+        assert_eq!(scene.registry.len(), 2);
+        for object in &scene.objects {
+            assert_eq!(scene.registry.object_index(object.id), scene.objects.iter().position(|o| o.id == object.id));
+            assert_eq!(scene.registry.object_id_for_render(object.render_id), Some(object.id));
+            assert_ne!(object.render_id, 0);
+        }
+        assert_ne!(scene.objects[0].render_id, scene.objects[1].render_id);
+
+        let before = scene.content_revision();
+        let target = scene.objects[0].id;
+        let other = scene.objects[1].id;
+        let before_other = scene.objects[1].clone();
+        let mut changed = scene.clone();
+        let index = changed.registry.object_index(target).unwrap();
+        changed.objects[index].visible = false;
+        changed.objects[index].material = MaterialKind::Alpha;
+        changed.objects[index].opacity = 0.25;
+        changed.objects[index].transform.translation = [9.0, 0.5, -2.0];
+        changed.validate_strict().expect("approved material override remains valid");
+        assert_eq!(changed.objects[index].id, target, "隐藏或改材质不改逻辑身份");
+        assert_eq!(changed.object_for_test(target).render_id, scene.object_for_test(target).render_id);
+        assert_eq!(changed.model_definitions[0].object_ids, scene.model_definitions[0].object_ids);
+        assert_ne!(changed.content_revision(), before, "实例可见性/材质/变换进入内容修订");
+        let other_after = changed.object_for_test(other);
+        assert_eq!(other_after.visible, before_other.visible);
+        assert_eq!(other_after.material, before_other.material);
+        assert_eq!(other_after.opacity, before_other.opacity);
+    }
+
+    #[test]
+    fn b07_shuffled_mesh_order_preserves_identity_and_render_lookup() {
+        let base = loaded_map("C:/old/cstrike/gfxtest.wad", vec![64; 64]);
+        let mut shuffled = base.clone();
+        shuffled.meshes.reverse();
+        let a = Scene::from_map(base);
+        let b = Scene::from_map(shuffled);
+        assert_eq!(a.objects.len(), b.objects.len());
+        assert_eq!(a.content_revision(), b.content_revision());
+        for object in &a.objects {
+            let matched = b.objects.iter().find(|other| other.id == object.id).expect("logical id survives shuffle");
+            assert_eq!(matched.render_id, object.render_id, "render lookup stable across bucket order");
+            assert_eq!(matched.texture_asset, object.texture_asset);
+            assert_eq!(matched.texture_use, object.texture_use);
+            assert_eq!(b.registry.object_id_for_render(object.render_id), Some(object.id));
+        }
+        assert_eq!(a.model_definitions.len(), b.model_definitions.len());
+        assert_eq!(a.model_definitions[0].object_ids, b.model_definitions[0].object_ids);
+        assert_eq!(a.model_definitions[0].face_indices, b.model_definitions[0].face_indices);
+    }
+
+    #[test]
+    fn b09_install_path_migration_does_not_change_scene_identity() {
+        let a = Scene::from_map(loaded_map("C:/old/steam/cstrike/gfxtest.wad", vec![64; 64]));
+        let b = Scene::from_map(loaded_map("D:/moved root/cstrike/gfxtest.wad", vec![64; 64]));
+        assert_eq!(a.content_revision(), b.content_revision());
+        assert_eq!(a.textures[0].asset_id, b.textures[0].asset_id);
+        assert_eq!(a.textures[0].scene_use_id, b.textures[0].scene_use_id);
+        assert_eq!(a.textures[0].revision, b.textures[0].revision);
+        assert_eq!(a.model_definitions.len(), b.model_definitions.len());
+        for object in &a.objects {
+            let matched = b.objects.iter().find(|other| other.id == object.id).expect("id independent of install path");
+            assert_eq!(matched.render_id, object.render_id);
+            assert_eq!(matched.texture_use, object.texture_use);
+        }
+    }
+
+    #[test]
+    fn b09_same_name_and_size_texture_content_changes_revision_not_identity() {
+        let a = Scene::from_map(loaded_map("C:/old/cstrike/gfxtest.wad", vec![64; 64]));
+        let mut changed_pixels = vec![64; 64];
+        changed_pixels[63] = 200;
+        let b = Scene::from_map(loaded_map("C:/old/cstrike/gfxtest.wad", changed_pixels));
+        assert_eq!(a.textures[0].asset_id, b.textures[0].asset_id);
+        assert_eq!(a.textures[0].scene_use_id, b.textures[0].scene_use_id);
+        assert_ne!(a.textures[0].revision, b.textures[0].revision);
+        assert_eq!(a.objects.iter().map(|o| o.id).collect::<Vec<_>>(), b.objects.iter().map(|o| o.id).collect::<Vec<_>>());
+        assert_eq!(a.objects.iter().map(|o| o.render_id).collect::<Vec<_>>(), b.objects.iter().map(|o| o.render_id).collect::<Vec<_>>());
+        assert_ne!(a.content_revision(), b.content_revision(), "内容修订必须反映纹理像素变化");
+        b.validate_strict().expect("changed texture content scene remains valid");
+    }
+
+    impl Scene {
+        fn object_for_test(&self, id: SceneObjectId) -> &SceneObject {
+            &self.objects[self.registry.object_index(id).expect("registered object")]
+        }
+    }
 }
