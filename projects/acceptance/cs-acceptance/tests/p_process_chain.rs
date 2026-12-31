@@ -208,6 +208,46 @@ fn p01_p10_real_process_evidence_chain() {
     assert!(reclaimed && after_reclaim, "timed-out product worker must be killed and reaped");
     emit("P05", &format!("{{\"case\":\"P05\",\"real_process\":true,\"passed\":true,\"role\":\"product-capture-worker\",\"product_worker\":true,\"worker_executable\":\"counterstrike.exe\",\"worker_command\":\"capture --map cs_italy\",\"still_running_at_deadline\":{still_running_at_deadline},\"heartbeat_age_ms\":{age},\"timeout_ms\":{timeout_ms},\"reclaimed\":{reclaimed},\"reaped_after_kill\":{after_reclaim}}}"));
 
+    // G4-09: real wrong-class visible window must be observed and rejected by the same probe used for P04.
+    #[cfg(windows)]
+    {
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.ShowInTaskbar = $false; $f.Opacity = 0.02; $f.Text = 'CS8WrongClassProbe'; $f.Show(); Start-Sleep -Seconds 8"#;
+        let mut wrong = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn wrong-class window process");
+        let started = Instant::now();
+        let mut wrong_classes: Vec<String> = Vec::new();
+        while started.elapsed() < Duration::from_secs(4) {
+            for class in product_window_classes(wrong.id()) {
+                if !wrong_classes.contains(&class) {
+                    wrong_classes.push(class);
+                }
+            }
+            if wrong_classes.iter().any(|class| class != "CounterStrikeWindow") {
+                break;
+            }
+            if wrong.try_wait().expect("poll wrong-class process").is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = wrong.kill();
+        let _ = wrong.wait();
+        let unexpected: Vec<String> = wrong_classes
+            .iter()
+            .filter(|class| class.as_str() != "CounterStrikeWindow")
+            .cloned()
+            .collect();
+        assert!(!unexpected.is_empty(), "real wrong-class window was not observed; classes={wrong_classes:?}");
+        let error = check_headless_window(true).expect_err("unexpected class must be rejected");
+        assert_eq!(error.code, "P04");
+        let classes_json = format!("[{}]", wrong_classes.iter().map(|c| format!("\"{}\"", c.replace('"', "'"))).collect::<Vec<_>>().join(","));
+        emit("G4-09", &format!("{{\"case\":\"G4-09\",\"real_process\":true,\"passed\":true,\"expected_class\":\"CounterStrikeWindow\",\"observed_classes\":{classes_json},\"unexpected_classes\":{},\"rejected_code\":\"{}\"}}", unexpected.len(), error.code));
+    }
+
     // P08 negative: use real missing-sky lenient capture report when present（优先本轮 CS_EVIDENCE_DIR 下的 gate8 夹具）。
     let evidence_base = std::env::var_os("CS_EVIDENCE_DIR")
         .map(PathBuf::from)
