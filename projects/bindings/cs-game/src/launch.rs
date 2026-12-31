@@ -342,10 +342,11 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
     );
     let mut runtime =
         CsRuntime::from_descriptor(descriptor).map_err(|e| e.to_string())?;
-    let state0 = runtime.state().cloned().ok_or_else(|| "runtime missing state".to_string())?;
-    let mut camera = (state0.eye(), state0.yaw_rad, state0.pitch_rad);
-    let mut scene3d =
-        present::scene_to_scene3d_view(scene, camera.0, camera.1, camera.2, WIDTH, HEIGHT)?;
+    let initial_snapshot = runtime
+        .presentation_snapshot(scene)
+        .ok_or_else(|| "runtime missing committed presentation".to_string())?;
+    let mut last_presented_snapshot = initial_snapshot.clone();
+    let mut scene3d = present::scene_from_snapshot(scene, &initial_snapshot)?;
     // First present renders on the GPU and flips the swap chain; the window path
     // never requests a full colour/ID/depth CPU readback.
     let first = renderer.present_scene(&scene3d).map_err(|e| e.to_string())?;
@@ -354,7 +355,6 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
     let mut draw_calls = first.draw_calls;
     let mut triangles = first.triangles;
     let animated_lights = present::scene_has_animated_lightmaps(scene);
-    let mut light_step = runtime.light_step() as i64;
 
     let mut quit = false;
     let mut inputs = Vec::new();
@@ -396,9 +396,11 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
                 .map_err(|e| e.to_string())?;
             current_size = size;
             resize_rebuilds += 1;
-            scene3d.view.width = size[0];
-            scene3d.view.height = size[1];
-            present::update_view(&mut scene3d, camera.0, camera.1, camera.2);
+            let resized_snapshot = last_presented_snapshot
+                .clone()
+                .with_viewport(size[0], size[1]);
+            present::update_view_from_snapshot(&mut scene3d, &resized_snapshot);
+            last_presented_snapshot = resized_snapshot;
             dirty = true;
         }
         if PAINT_DIRTY.with(|d| d.replace(false)) {
@@ -451,31 +453,29 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
                 quit_reason = "runtime-exit";
                 break;
             }
-            if let Some(state) = runtime.state() {
-                let now = (state.eye(), state.yaw_rad, state.pitch_rad);
-                let current_light_step = if animated_lights {
-                    runtime.light_step() as i64
-                } else {
-                    light_step
-                };
-                if now != camera || (animated_lights && current_light_step != light_step) {
-                    camera = now;
-                    if animated_lights && current_light_step != light_step {
-                        light_step = current_light_step;
-                        present::update_lightmaps(&mut scene3d, scene, runtime.light_time_seconds());
-                    }
-                    present::update_view(&mut scene3d, camera.0, camera.1, camera.2);
-                    let frame = renderer.present_scene(&scene3d).map_err(|e| e.to_string())?;
-                    draw_calls = frame.draw_calls;
-                    triangles = frame.triangles;
-                    relit += 1;
-                    presented += 1;
-                    if resumed_from_minimize {
-                        presented_after_resume += 1;
-                        resumed_from_minimize = false;
-                    }
-                    dirty = false;
+            let snapshot = runtime
+                .presentation_snapshot(scene)
+                .ok_or_else(|| "runtime missing committed presentation".to_string())?
+                .with_viewport(current_size[0], current_size[1]);
+            let camera_changed = snapshot.camera != last_presented_snapshot.camera;
+            let light_changed =
+                animated_lights && snapshot.light_step != last_presented_snapshot.light_step;
+            if camera_changed || light_changed {
+                if light_changed {
+                    present::update_lightmaps_at_step(&mut scene3d, scene, snapshot.light_step);
                 }
+                present::update_view_from_snapshot(&mut scene3d, &snapshot);
+                let frame = renderer.present_scene(&scene3d).map_err(|e| e.to_string())?;
+                last_presented_snapshot = snapshot;
+                draw_calls = frame.draw_calls;
+                triangles = frame.triangles;
+                relit += 1;
+                presented += 1;
+                if resumed_from_minimize {
+                    presented_after_resume += 1;
+                    resumed_from_minimize = false;
+                }
+                dirty = false;
             }
         }
         if dirty {
@@ -513,9 +513,9 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
             )
         })
         .unwrap_or_else(|| "null".to_string());
-    let snapshot = runtime.snapshot_json();
+    let snapshot = last_presented_snapshot.json();
     Ok(format!(
-        "{{\"command\":\"launch\",\"exit_code\":0,\"passed\":true,\"build\":{},\"map\":\"{}\",\"window_created\":true,\"present_mode\":\"dxgi-swapchain\",\"width\":{},\"height\":{},\"max_frames\":{},\"ticks\":{},\"presented_frames\":{},\"rendered_frames\":{},\"full_readbacks\":{},\"quit_reason\":\"{}\",\"steps\":{},\"backend\":\"{}\",\"device\":\"{}\",\"draw_calls\":{},\"triangles\":{},\"resize_rebuilds\":{},\"minimized_poll_ticks\":{},\"minimized_presented_frames\":{},\"presented_after_resume\":{},\"resident_stats\":{},\"snapshot\":{}}}",
+        "{{\"command\":\"launch\",\"exit_code\":0,\"passed\":true,\"build\":{},\"map\":\"{}\",\"window_created\":true,\"present_mode\":\"dxgi-swapchain\",\"width\":{},\"height\":{},\"max_frames\":{},\"ticks\":{},\"presented_frames\":{},\"rendered_frames\":{},\"full_readbacks\":{},\"quit_reason\":\"{}\",\"steps\":{},\"backend\":\"{}\",\"device\":\"{}\",\"draw_calls\":{},\"triangles\":{},\"resize_rebuilds\":{},\"minimized_poll_ticks\":{},\"minimized_presented_frames\":{},\"presented_after_resume\":{},\"resident_stats\":{},\"snapshot\":{},\"presentation\":{}}}",
         crate::identity::build_identity_json(),
         crate::json_escape(&scene.name),
         current_size[0],
@@ -538,7 +538,8 @@ pub fn run(scene: &Scene, max_frames: Option<u32>) -> Result<String, String> {
         minimized_presented_frames,
         presented_after_resume,
         stats_json,
-        snapshot
+        snapshot,
+        last_presented_snapshot.json()
     ))
 }
 

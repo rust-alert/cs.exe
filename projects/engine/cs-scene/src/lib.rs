@@ -3,7 +3,7 @@
 //! 本 crate 把 `cs-assets` 的只读资源映射为稳定资产身份、场景使用身份和绘制对象；
 //! 不直接调用 GPU，也不持有设备句柄。
 
-use std::{fmt::Write as _, sync::Arc};
+use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
 
 use cs_assets::{
     AssetError, AssetReport, LoadedMap, MapLightmapAnimation, MapTexture, MaterialKind, MeshVertex, TextureKind,
@@ -20,6 +20,47 @@ pub struct AssetId(pub u64);
 /// 场景内使用身份。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SceneObjectId(pub u64);
+
+/// 模型定义身份：逻辑地图 + BSP 模型编号 + 实体来源，不含安装目录绝对路径。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModelKey {
+    pub map_identity: String,
+    pub source_model: usize,
+    pub entity_source: String,
+}
+
+/// 一个 BSP 模型定义可被多个材质使用/实例（`SceneObject`）引用。
+#[derive(Debug, Clone)]
+pub struct ModelDefinition {
+    pub key: ModelKey,
+    pub object_ids: Vec<SceneObjectId>,
+    pub face_indices: Vec<usize>,
+}
+
+/// 逻辑对象注册表：64 位稳定身份到场景下标，以及碰撞消解后的 GPU `u32` 渲染编号回查。
+#[derive(Debug, Clone, Default)]
+pub struct SceneRegistry {
+    by_id: BTreeMap<SceneObjectId, usize>,
+    by_render_id: BTreeMap<u32, SceneObjectId>,
+}
+
+impl SceneRegistry {
+    pub fn object_index(&self, id: SceneObjectId) -> Option<usize> {
+        self.by_id.get(&id).copied()
+    }
+
+    pub fn object_id_for_render(&self, render_id: u32) -> Option<SceneObjectId> {
+        self.by_render_id.get(&render_id).copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+}
 
 /// 世界变换。当前地图静态几何使用单位变换。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,8 +114,14 @@ pub struct SceneLightmap {
 #[derive(Debug, Clone)]
 pub struct SceneObject {
     pub id: SceneObjectId,
+    /// 碰撞消解后的 GPU 对象编号（非 0）；只能经 [`SceneRegistry`] 回查逻辑身份。
+    pub render_id: u32,
+    /// 模型定义身份；同一模型可由多个材质使用/实例引用。
+    pub model_key: ModelKey,
     pub mesh_index: usize,
     pub source_model: usize,
+    /// 实例可见性，不属于模型或材质资源定义。
+    pub visible: bool,
     pub entity_class: String,
     /// 材质使用层；资产身份、使用身份与材质语义彼此分离。
     pub material: MaterialKind,
@@ -102,6 +149,8 @@ pub struct Scene {
     pub bounds: cs_types::Aabb,
     pub textures: Vec<SceneTexture>,
     pub objects: Vec<SceneObject>,
+    pub model_definitions: Vec<ModelDefinition>,
+    pub registry: SceneRegistry,
     pub asset_report: AssetReport,
     /// 资源平均色（+X,-X,+Y,-Y,+Z,-Z）；无天空资源时为 None。
     pub sky_colors: Option<[[f32; 3]; 6]>,
@@ -110,26 +159,39 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// 从只读地图建立场景；每个网格和纹理都获得稳定身份。
+    /// 从只读地图建立场景；每个模型定义、材质使用和逻辑对象都获得稳定身份。
     pub fn from_map(map: LoadedMap) -> Self {
         let textures: Vec<SceneTexture> = map.textures.iter().map(scene_texture).collect();
-        let objects = map
+        let mut objects: Vec<SceneObject> = map
             .meshes
             .iter()
             .enumerate()
             .map(|(mesh_index, mesh)| {
                 let texture = mesh.texture_index.map(|index| &textures[index]);
+                let model_key = ModelKey {
+                    map_identity: map.name.clone(),
+                    source_model: mesh.source_model,
+                    entity_source: mesh.entity_class.clone(),
+                };
+                let texture_asset = texture.map(|tex| tex.asset_id.0).unwrap_or(u64::MAX);
+                // 身份由逻辑地图、模型、实体、材质使用与内容修订派生，不含枚举下标。
+                let id = SceneObjectId(stable_id(&[
+                    map.name.as_bytes(),
+                    b"object-v2",
+                    &(mesh.source_model as u64).to_le_bytes(),
+                    mesh.entity_class.as_bytes(),
+                    &texture_asset.to_le_bytes(),
+                    mesh.material.as_str().as_bytes(),
+                    &mesh.opacity.to_bits().to_le_bytes(),
+                    &mesh.revision.to_le_bytes(),
+                ]));
                 SceneObject {
-                    id: SceneObjectId(stable_id(&[
-                        map.name.as_bytes(),
-                        b"object",
-                        &mesh_index.to_le_bytes(),
-                        &mesh.texture_index.map(|i| i as u64).unwrap_or(u64::MAX).to_le_bytes(),
-                        &(mesh.source_model as u64).to_le_bytes(),
-                        mesh.material.as_str().as_bytes(),
-                    ])),
+                    id,
+                    render_id: 0,
+                    model_key,
                     mesh_index,
                     source_model: mesh.source_model,
+                    visible: true,
                     entity_class: mesh.entity_class.clone(),
                     material: mesh.material,
                     opacity: if matches!(mesh.material, MaterialKind::Additive | MaterialKind::Alpha) {
@@ -153,6 +215,20 @@ impl Scene {
                 }
             })
             .collect();
+        let registry = assign_render_ids(&mut objects);
+        let mut definitions: BTreeMap<ModelKey, ModelDefinition> = BTreeMap::new();
+        for object in &objects {
+            let definition = definitions
+                .entry(object.model_key.clone())
+                .or_insert_with(|| ModelDefinition {
+                    key: object.model_key.clone(),
+                    object_ids: Vec::new(),
+                    face_indices: Vec::new(),
+                });
+            definition.object_ids.push(object.id);
+            definition.face_indices.extend(object.face_indices.iter().copied());
+        }
+        let model_definitions = definitions.into_values().collect();
         let asset_report = map.report.clone();
         let sky_colors = map.sky_colors;
         let sky_atlas = map.sky_atlas;
@@ -163,6 +239,8 @@ impl Scene {
             bounds: map.bounds,
             textures,
             objects,
+            model_definitions,
+            registry,
             asset_report,
             sky_colors,
             sky_atlas,
@@ -171,6 +249,17 @@ impl Scene {
 
     /// 严格检查场景完整性；不完整时返回结构化错误。
     pub fn validate_strict(&self) -> Result<(), AssetError> {
+        if self.asset_report.classified_faces() != Some(self.asset_report.source_faces) {
+            return Err(AssetError::strict(format!(
+                "面分类计数不平衡：source={} accepted={} excluded={} missing={} unsupported={} invalid={}",
+                self.asset_report.source_faces,
+                self.asset_report.accepted_faces,
+                self.asset_report.excluded_faces,
+                self.asset_report.missing_resources,
+                self.asset_report.unsupported_features,
+                self.asset_report.invalid_references
+            )));
+        }
         if !self.asset_report.is_complete() {
             return Err(AssetError::strict(format!(
                 "{} 个输入面未分类",
@@ -205,8 +294,25 @@ impl Scene {
             .iter()
             .map(|tex| (tex.asset_id, tex.scene_use_id))
             .collect();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_render_ids = std::collections::HashSet::new();
         let mut seen_faces = std::collections::HashSet::new();
-        for object in &self.objects {
+        for (index, object) in self.objects.iter().enumerate() {
+            if !seen_ids.insert(object.id) || self.registry.object_index(object.id) != Some(index) {
+                return Err(AssetError::strict(format!(
+                    "对象 {:016x} 的稳定身份重复或未登记到对象注册表",
+                    object.id.0
+                )));
+            }
+            if object.render_id == 0
+                || !seen_render_ids.insert(object.render_id)
+                || self.registry.object_id_for_render(object.render_id) != Some(object.id)
+            {
+                return Err(AssetError::strict(format!(
+                    "对象 {:016x} 的 GPU 渲染编号 {} 无效、重复或无法回查",
+                    object.id.0, object.render_id
+                )));
+            }
             if object.vertices.is_empty() || object.vertices.len() % 3 != 0 {
                 return Err(AssetError::strict(format!(
                     "对象 {:016x} 不是有效三角形列表",
@@ -274,14 +380,77 @@ impl Scene {
                 }
             }
         }
-        if seen_faces.len() > self.asset_report.accepted_faces {
+        if seen_faces.len() != self.asset_report.accepted_faces {
             return Err(AssetError::strict(format!(
-                "已归属源面 {} 超过 accepted {}",
+                "已归属源面 {} 不等于 accepted {}",
                 seen_faces.len(),
                 self.asset_report.accepted_faces
             )));
         }
+        let mut defined_objects = std::collections::HashSet::new();
+        let mut defined_faces = std::collections::HashSet::new();
+        for definition in &self.model_definitions {
+            if definition.key.map_identity.is_empty() || definition.key.entity_source.is_empty() {
+                return Err(AssetError::strict("模型定义缺少地图或实体来源身份"));
+            }
+            for &id in &definition.object_ids {
+                if !defined_objects.insert(id) {
+                    return Err(AssetError::strict(format!(
+                        "对象 {:016x} 被多个模型定义重复引用",
+                        id.0
+                    )));
+                }
+                let Some(object) = self.objects.iter().find(|object| object.id == id) else {
+                    return Err(AssetError::strict(format!(
+                        "模型定义引用不存在的对象 {:016x}",
+                        id.0
+                    )));
+                };
+                if object.model_key != definition.key {
+                    return Err(AssetError::strict(format!(
+                        "对象 {:016x} 的模型身份与所属定义不一致",
+                        id.0
+                    )));
+                }
+            }
+            for &face in &definition.face_indices {
+                if !defined_faces.insert(face) {
+                    return Err(AssetError::strict(format!(
+                        "模型定义重复归属源面 {face}"
+                    )));
+                }
+            }
+        }
+        if defined_objects.len() != self.objects.len() || defined_faces.len() != self.asset_report.accepted_faces {
+            return Err(AssetError::strict(format!(
+                "模型定义覆盖不完整：objects {}/{} faces {}/{}",
+                defined_objects.len(),
+                self.objects.len(),
+                defined_faces.len(),
+                self.asset_report.accepted_faces
+            )));
+        }
         Ok(())
+    }
+
+    /// 场景内容修订：几何集合、材质使用与纹理修订变化时才改变。
+    pub fn content_revision(&self) -> u64 {
+        let mut parts: Vec<u8> = Vec::new();
+        parts.extend_from_slice(self.name.as_bytes());
+        for object in &self.objects {
+            parts.extend_from_slice(&object.id.0.to_le_bytes());
+            parts.extend_from_slice(&object.render_id.to_le_bytes());
+            parts.extend_from_slice(&object.revision.to_le_bytes());
+            parts.extend_from_slice(&object.material.as_str().as_bytes());
+            parts.extend_from_slice(&object.opacity.to_bits().to_le_bytes());
+            parts.extend_from_slice(&object.vertices.len().to_le_bytes());
+            parts.extend_from_slice(&(object.visible as u8).to_le_bytes());
+        }
+        for texture in &self.textures {
+            parts.extend_from_slice(&texture.asset_id.0.to_le_bytes());
+            parts.extend_from_slice(&texture.revision.to_le_bytes());
+        }
+        stable_id(&[&parts])
     }
 
     /// 供报告或哈希使用的稳定摘要。
@@ -333,10 +502,14 @@ impl Scene {
             };
             let _ = write!(
                 s,
-                "{{\"id\":\"{:016x}\",\"mesh\":{},\"model\":{},\"entity_class\":\"{}\",\"material\":\"{}\",\"opacity\":{:.6},\"vertices\":{},\"texture\":{},\"faces\":{},\"bounds\":{{\"min\":[{:.3},{:.3},{:.3}],\"max\":[{:.3},{:.3},{:.3}]}}}}",
+                "{{\"id\":\"{:016x}\",\"render_object_id\":{},\"model_map\":\"{}\",\"model\":{},\"entity_source\":\"{}\",\"visible\":{},\"mesh\":{},\"entity_class\":\"{}\",\"material\":\"{}\",\"opacity\":{:.6},\"vertices\":{},\"texture\":{},\"faces\":{},\"bounds\":{{\"min\":[{:.3},{:.3},{:.3}],\"max\":[{:.3},{:.3},{:.3}]}}}}",
                 obj.id.0,
-                obj.mesh_index,
+                obj.render_id,
+                json_escape(&obj.model_key.map_identity),
                 obj.source_model,
+                json_escape(&obj.model_key.entity_source),
+                obj.visible,
+                obj.mesh_index,
                 json_escape(&obj.entity_class),
                 obj.material.as_str(),
                 obj.opacity,
@@ -356,11 +529,13 @@ impl Scene {
         let r = &self.asset_report;
         let _ = write!(
             s,
-            "\"source_faces\":{},\"accepted_faces\":{},\"excluded_faces\":{},\"missing_resources\":{},\"unsupported_features\":{},\"invalid_references\":{},\"renderable_meshes\":{},\"fullbright_faces\":{},\"sky_faces\":{},\"additive_faces\":{},\"models\":{},\"entity_models\":{},\"sky_name\":{},\"sky_texture_directions_present\":{},\"unclassified_faces\":{},\"complete\":{},\"strictly_valid\":{}",
+            "\"source_faces\":{},\"accepted_faces\":{},\"excluded_faces\":{},\"missing_resources\":{},\"missing_sky_resources\":{},\"sky_atlas_loaded\":{},\"unsupported_features\":{},\"invalid_references\":{},\"renderable_meshes\":{},\"fullbright_faces\":{},\"sky_faces\":{},\"additive_faces\":{},\"models\":{},\"entity_models\":{},\"sky_name\":{},\"sky_texture_directions_present\":{},\"unclassified_faces\":{},\"complete\":{},\"strictly_valid\":{}",
             r.source_faces,
             r.accepted_faces,
             r.excluded_faces,
             r.missing_resources,
+            r.missing_sky_resources,
+            r.sky_atlas_loaded,
             r.unsupported_features,
             r.invalid_references,
             r.renderable_meshes,
@@ -399,6 +574,28 @@ impl Scene {
         s.push_str("]}");
         s
     }
+}
+
+/// 将 64 位逻辑身份折叠到非 0 的 u32 GPU 编号；发生截断碰撞时按确定性线性探测消解。
+/// 回查只能走 `SceneRegistry::object_id_for_render`，不能把 GPU 编号当成逻辑 ID。
+fn assign_render_ids(objects: &mut [SceneObject]) -> SceneRegistry {
+    let mut registry = SceneRegistry::default();
+    for (index, object) in objects.iter_mut().enumerate() {
+        let mut candidate = ((object.id.0 >> 32) as u32) ^ (object.id.0 as u32);
+        if candidate == 0 {
+            candidate = 1;
+        }
+        while registry.by_render_id.contains_key(&candidate) {
+            candidate = candidate.wrapping_add(1);
+            if candidate == 0 {
+                candidate = 1;
+            }
+        }
+        object.render_id = candidate;
+        registry.by_render_id.insert(candidate, object.id);
+        registry.by_id.entry(object.id).or_insert(index);
+    }
+    registry
 }
 
 fn scene_texture(tex: &MapTexture) -> SceneTexture {

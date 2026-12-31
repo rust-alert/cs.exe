@@ -81,9 +81,9 @@ pub struct MapLightmapAnimation {
 }
 
 impl MapLightmapAnimation {
-    /// 按 GoldSrc 面板样式合成当前时刻的显示光照图：原始线性样本加权叠加，
-    /// 再统一应用显示伽马与曝光，输出 RGBA8。
-    pub fn blend_rgba(&self, time_seconds: f32) -> Vec<u8> {
+    /// 按整数照明步合成显示光照图。`light_step` 每步为 0.1 秒（6 个 60Hz 逻辑步），
+    /// 采样只做整数取模，禁止从秒数浮点反推逻辑索引。
+    pub fn blend_rgba_at_step(&self, light_step: u64) -> Vec<u8> {
         let pixels = (self.width as usize).saturating_mul(self.height as usize);
         let mut out = vec![0u8; pixels * 4];
         if pixels == 0 {
@@ -92,7 +92,7 @@ impl MapLightmapAnimation {
         let weights: Vec<f32> = self
             .layers
             .iter()
-            .map(|layer| light_style_intensity(layer.style, time_seconds))
+            .map(|layer| light_style_intensity_at_step(layer.style, light_step))
             .collect();
         for pixel in 0..pixels {
             let mut rgb = [0.0f32; 3];
@@ -112,6 +112,12 @@ impl MapLightmapAnimation {
             out[dst + 3] = 255;
         }
         out
+    }
+
+    /// 兼容旧调用：仅在这里由秒数换算为整数步，正式呈现必须使用 [`Self::blend_rgba_at_step`]。
+    pub fn blend_rgba(&self, time_seconds: f32) -> Vec<u8> {
+        let step = (time_seconds.max(0.0) / 0.1).floor() as u64;
+        self.blend_rgba_at_step(step)
     }
 
     /// 是否包含随时间变化的 GoldSrc 标准闪烁/脉冲样式（1..=11）。
@@ -139,9 +145,8 @@ const STANDARD_LIGHT_STYLES: [&str; 12] = [
     "abcdefghijklmnopqrrqponmlkjihgfedcba",
 ];
 
-/// 某 light style 在给定时刻的相对光照强度。style 0 恒为 1；32..=63 等
-/// 开关灯样式离线默认点亮为 1；标准闪烁样式按 0.1 秒步进查表。
-pub fn light_style_intensity(style: u8, time_seconds: f32) -> f32 {
+/// 某 light style 在整数照明步上的相对强度；32..=63 等开关灯样式离线默认点亮为 1。
+pub fn light_style_intensity_at_step(style: u8, light_step: u64) -> f32 {
     if style == 0 {
         return 1.0;
     }
@@ -149,10 +154,16 @@ pub fn light_style_intensity(style: u8, time_seconds: f32) -> f32 {
         return 1.0;
     };
     let bytes = pattern.as_bytes();
-    let step = (time_seconds.max(0.0) / 0.1).floor() as usize % bytes.len();
+    let step = light_step as usize % bytes.len();
     let level = bytes[step].saturating_sub(b'a') as f32;
     // 'm' 是第 12 个字母，对应正常 1.0 强度。
     level / 12.0
+}
+
+/// 兼容旧调用：由秒数定位到 0.1 秒照明步。正式呈现不经过此函数。
+pub fn light_style_intensity(style: u8, time_seconds: f32) -> f32 {
+    let step = (time_seconds.max(0.0) / 0.1).floor() as u64;
+    light_style_intensity_at_step(style, step)
 }
 
 #[derive(Debug, Clone)]
@@ -302,7 +313,7 @@ pub fn load_bsp(
             let missing = missing_sky_directions(&layout, &sky_name);
             report.sky_texture_directions_present = 6usize.saturating_sub(missing.len());
             for file in missing {
-                report.missing_resources += 1;
+                report.missing_sky_resources += 1;
                 report.issues.push(issue(
                     usize::MAX,
                     "missing_sky_texture",
@@ -310,6 +321,7 @@ pub fn load_bsp(
                 ));
             }
         } else {
+            report.missing_sky_resources += 1;
             report.issues.push(issue(
                 usize::MAX,
                 "sky_resource_unchecked",
@@ -325,10 +337,11 @@ pub fn load_bsp(
         });
     }
 
-    // 每个源面只归属一个 BSP 模型；模型区间最多覆盖一次面。模型之外的孤儿面显式排除。
+    // 每个源面只能归属一个 BSP 模型；模型区间重叠是结构错误，立即拒绝而不是保留先到 owner。
     let mut face_owner = vec![usize::MAX; faces.len()];
     for (model_index, model) in models.iter().enumerate() {
         if model.firstface < 0 || model.numfaces < 0 {
+            report.invalid_references += 1;
             report.issues.push(AssetIssue {
                 face_index: None,
                 code: "invalid_model_range".to_string(),
@@ -337,18 +350,33 @@ pub fn load_bsp(
             continue;
         }
         let start = model.firstface as usize;
-        let end = start.saturating_add(model.numfaces as usize).min(faces.len());
-        if start > faces.len() || end.saturating_sub(start) != model.numfaces as usize {
+        let count = model.numfaces as usize;
+        let Some(end) = start.checked_add(count) else {
+            report.invalid_references += 1;
             report.issues.push(AssetIssue {
                 face_index: None,
                 code: "invalid_model_range".to_string(),
-                message: format!("模型 {model_index} 面区间越界"),
+                message: format!("模型 {model_index} 面区间溢出"),
             });
+            continue;
+        };
+        if start > faces.len() || end > faces.len() {
+            report.invalid_references += 1;
+            report.issues.push(AssetIssue {
+                face_index: None,
+                code: "invalid_model_range".to_string(),
+                message: format!("模型 {model_index} 面区间越界：{start}..{end} / {}", faces.len()),
+            });
+            continue;
         }
-        for owner in &mut face_owner[start.min(faces.len())..end] {
-            if *owner == usize::MAX {
-                *owner = model_index;
+        for face in start..end {
+            if face_owner[face] != usize::MAX {
+                return Err(AssetError::format(format!(
+                    "模型 {model_index} 面区间 {start}..{end} 与模型 {} 在源面 {face} 重复覆盖",
+                    face_owner[face]
+                )));
             }
+            face_owner[face] = model_index;
         }
     }
 
@@ -383,25 +411,47 @@ pub fn load_bsp(
                 continue;
             };
             entity_class = entity.classname.clone();
-            let render_mode = entity
-                .properties
-                .get("rendermode")
-                .and_then(|value| value.trim().parse::<i32>().ok())
-                .unwrap_or(0);
+            let raw_render_mode = entity.properties.get("rendermode").map(|value| value.trim());
+            let render_mode = match raw_render_mode {
+                None => 0,
+                Some(value) => match value.parse::<i32>() {
+                    Ok(mode) => mode,
+                    Err(_) => {
+                        report.unsupported_features += 1;
+                        report.issues.push(issue(
+                            face_index,
+                            "unknown_render_mode",
+                            format!("实体 rendermode 不是整数：{value}"),
+                        ));
+                        continue;
+                    }
+                },
+            };
             let amount = entity
                 .properties
                 .get("renderamt")
                 .and_then(|value| value.trim().parse::<f32>().ok())
                 .unwrap_or(255.0)
                 .clamp(0.0, 255.0);
-            if render_mode == 5 {
-                material_override = Some((MaterialKind::Additive, amount / 255.0));
-            } else if render_mode == 2 || render_mode == 4 {
-                // GoldSrc 2 (texture) 与 4 (solid) 均按 renderamt 做半透明混合；
-                // 保留独立材质状态，避免同纹理普通面与透明面被合批丢失。
-                material_override = Some((MaterialKind::Alpha, amount / 255.0));
+            match render_mode {
+                0 => {}
+                2 | 4 => {
+                    // GoldSrc 2 (texture) 与 4 (solid) 均按 renderamt 做半透明混合；
+                    // 保留独立材质状态，避免同纹理普通面与透明面被合批丢失。
+                    material_override = Some((MaterialKind::Alpha, amount / 255.0));
+                }
+                5 => material_override = Some((MaterialKind::Additive, amount / 255.0)),
+                other => {
+                    report.unsupported_features += 1;
+                    report.issues.push(issue(
+                        face_index,
+                        "unsupported_render_mode",
+                        format!("实体 rendermode={other} 尚未支持，不默认降为不透明"),
+                    ));
+                    continue;
+                }
             }
-            // 其他刷子实体（func_wall、func_door 等）仍是地图建筑本体的一部分，
+            // 普通刷子实体（func_wall、func_door 等）仍是地图建筑本体的一部分，
             // 保留为独立模型对象并继续按贴图判定 Opaque/Masked，不能当世界灰模丢弃。
         }
         if face.numedges < 3 || face.numedges as usize > 4096 {
@@ -441,9 +491,9 @@ pub fn load_bsp(
                 .push(issue(face_index, "invalid_miptex", "miptex 下标越界"));
             continue;
         };
-        // 普通刷子实体（墙、门框等）与 worldspawn 按贴图合批，避免把整张地图拆成
-        // 数百次绘制；只有显式特殊材质的实体模型保留独立对象身份。
-        let object_model = if material_override.is_some() { source_model } else { 0 };
+        // 每个桶保留真实 BSP 模型来源。合批只能在同一来源与材质内进行，
+        // 不得把普通刷子实体改写为 worldspawn(0) 而丢失可回查的模型身份。
+        let object_model = source_model;
         if is_sky_texture(&tex_name) && material_override.is_none() {
             let face_vertices = match collect_face_vertices(*face, *ti, &vertices_gs, &edges, &surfedges) {
                 Ok(v) => v,
@@ -737,6 +787,15 @@ pub fn load_bsp(
         let layout = resolve_install(install_root_from_map(path)).ok()?;
         load_sky_atlas(&layout, sky_name)
     });
+    report.sky_atlas_loaded = sky_atlas.is_some();
+    if report.sky_name.is_some() && !report.sky_atlas_loaded && report.missing_sky_resources == 0 {
+        report.missing_sky_resources += 1;
+        report.issues.push(issue(
+            usize::MAX,
+            "sky_atlas_decode_failed",
+            "六向天空贴图存在但解码/装配失败（需要等大正方形未压缩 24/32 位 TGA）".to_string(),
+        ));
+    }
     if options.strict && !report.is_strictly_valid() {
         return Err(AssetError::strict(format!(
             "map={stem} source={} accepted={} excluded={} missing={} unsupported={} invalid={} meshes={} unclassified={}",
@@ -778,10 +837,16 @@ fn missing_sky_directions(layout: &InstallLayout, sky_name: &str) -> Vec<String>
     missing
 }
 
-/// 解码 GoldSrc 六向天空 TGA 并求平均色。当前支持未压缩 24/32 位真彩色；
-/// 解码失败或任一方向缺失返回 None（报告层已记录缺失原因）。
+/// 六向 TGA 与 Sparkle 图集槽位（+X,-X,+Y,-Y,+Z,-Z）的固定对应。
+///
+/// 产品坐标由 GoldSrc `(x,y,z) -> (x,z,-y)` 得到：
+/// `ft(+X GoldSrc)=+X`、`bk=-X`、`up=+Y`、`dn=-Y`、`rt(-Y GoldSrc)=+Z`、`lf(+Y GoldSrc)=-Z`。
+/// 六个 TGA 保持统一的底行原点存放顺序，图集槽位内部不做旋转或镜像。
+const SKY_SLOT_FILES: [&str; 6] = ["ft", "bk", "up", "dn", "rt", "lf"];
+
+/// 解码 GoldSrc 六向天空 TGA 并求平均色（按 Sparkle 槽位顺序）。
 fn load_sky_colors(layout: &InstallLayout, sky_name: &str) -> Option<[[f32; 3]; 6]> {
-    let names = ["rt", "lf", "up", "dn", "ft", "bk"];
+    let names = SKY_SLOT_FILES;
     let mut colors = [[0.0f32; 3]; 6];
     for (slot, side) in names.iter().enumerate() {
         let file = format!("{}{}.tga", sky_name.to_ascii_lowercase(), side);
@@ -800,9 +865,8 @@ fn load_sky_colors(layout: &InstallLayout, sky_name: &str) -> Option<[[f32; 3]; 
 }
 
 fn load_sky_atlas(layout: &InstallLayout, sky_name: &str) -> Option<(u32, u32, Vec<u8>)> {
-    let names = ["rt", "lf", "up", "dn", "ft", "bk"];
     let mut faces = Vec::with_capacity(6);
-    for side in names {
+    for side in SKY_SLOT_FILES {
         let file = format!("{}{}.tga", sky_name.to_ascii_lowercase(), side);
         let cstrike = layout.cstrike.join("gfx").join("env").join(&file);
         let path = if cstrike.is_file() {
@@ -813,14 +877,26 @@ fn load_sky_atlas(layout: &InstallLayout, sky_name: &str) -> Option<(u32, u32, V
         let bytes = fs::read(&path).ok()?;
         faces.push(decode_tga_rgba(&bytes)?);
     }
+    assemble_sky_atlas(&faces)
+}
+
+/// 将六个面按 Sparkle 图集槽位（+X,-X,+Y,-Y,+Z,-Z）水平拼成一行。
+/// 各面必须为等大正方形，槽位内不改写方向，以便直接由 shader 的六向公式采样。
+fn assemble_sky_atlas(faces: &[(u32, u32, Vec<u8>)]) -> Option<(u32, u32, Vec<u8>)> {
+    if faces.len() != 6 {
+        return None;
+    }
     let (face_w, face_h) = (faces[0].0, faces[0].1);
+    if face_w == 0 || face_w != face_h {
+        return None;
+    }
     if faces.iter().any(|(w, h, _)| *w != face_w || *h != face_h) {
         return None;
     }
     let atlas_w = face_w.checked_mul(6)?;
     let mut rgba = Vec::with_capacity(atlas_w as usize * face_h as usize * 4);
     for y in 0..face_h as usize {
-        for (_, _, face) in &faces {
+        for (_, _, face) in faces {
             let row = &face[y * face_w as usize * 4..(y + 1) * face_w as usize * 4];
             rgba.extend_from_slice(row);
         }
@@ -844,9 +920,16 @@ fn decode_tga_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if bytes.len() < end {
         return None;
     }
+    // 图集存储统一采用底行优先（row0=图像底边），与 Sparkle sky.hlsl 的
+    // `atlas_uv.y = 1 - uv.y` 采样一致。TGA 描述符 bit5 表示文件本身为顶行优先，需要翻转。
+    let top_origin = bytes[17] & 0x20 != 0;
     let mut rgba = Vec::with_capacity(pixels * 4);
-    for pixel in bytes[18..end].chunks_exact(channels) {
-        rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], if channels == 4 { pixel[3] } else { 255 }]);
+    for row in 0..height {
+        let source_row = if top_origin { height - 1 - row } else { row };
+        let start = 18 + source_row * width * channels;
+        for pixel in bytes[start..start + width * channels].chunks_exact(channels) {
+            rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], if channels == 4 { pixel[3] } else { 255 }]);
+        }
     }
     Some((width as u32, height as u32, rgba))
 }
@@ -1916,9 +1999,9 @@ mod tests {
         let mut tga = vec![0u8; 18];
         tga[2] = 2;
         tga[12..14].copy_from_slice(&2u16.to_le_bytes());
-        tga[14..16].copy_from_slice(&1u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&2u16.to_le_bytes());
         tga[16] = 24;
-        tga.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+        tga.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         for side in ["ft", "bk", "lf", "rt", "up"] {
             std::fs::write(env.join(format!("test{side}.tga")), &tga).unwrap();
         }
@@ -1927,9 +2010,69 @@ mod tests {
         assert!(load_sky_colors(&layout, "test").is_none(), "missing one face must not fabricate average colors");
         std::fs::write(env.join("testdn.tga"), &tga).unwrap();
         assert!(missing_sky_directions(&layout, "test").is_empty());
-        let (w, h, rgba) = load_sky_atlas(&layout, "test").expect("all six faces form atlas");
-        assert_eq!((w, h), (12, 1));
-        assert_eq!(rgba.len(), 12 * 4);
+        let (w, h, rgba) = load_sky_atlas(&layout, "test").expect("all six square faces form atlas");
+        assert_eq!((w, h), (12, 2));
+        assert_eq!(rgba.len(), 12 * 2 * 4);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod sky_atlas_tests {
+    use super::*;
+
+    #[test]
+    fn atlas_slots_follow_sparkle_axis_order_and_preserve_face_content() {
+        let faces: Vec<(u32, u32, Vec<u8>)> = (0..6u8)
+            .map(|slot| {
+                (
+                    2,
+                    2,
+                    vec![
+                        slot * 10 + 1, 0, 0, 255, slot * 10 + 2, 0, 0, 255,
+                        slot * 10 + 3, 0, 0, 255, slot * 10 + 4, 0, 0, 255,
+                    ],
+                )
+            })
+            .collect();
+        let (w, h, rgba) = assemble_sky_atlas(&faces).expect("six equal square faces");
+        assert_eq!((w, h), (12, 2));
+        for slot in 0..6usize {
+            let px = (slot * 2) * 4;
+            assert_eq!(rgba[px], (slot as u8) * 10 + 1, "slot {slot}");
+        }
+        assert!(assemble_sky_atlas(&faces[..5]).is_none(), "must require exactly six faces");
+        let mut non_square = faces.clone();
+        non_square[0] = (2, 1, vec![0; 8]);
+        assert!(assemble_sky_atlas(&non_square).is_none(), "must reject non-square sky faces");
+    }
+
+    #[test]
+    fn tga_bottom_and_top_origin_both_normalize_to_bottom_row_first() {
+        let make = |descriptor: u8, row0: [u8; 3], row1: [u8; 3]| {
+            let mut bytes = vec![0u8; 18];
+            bytes[2] = 2;
+            bytes[12..14].copy_from_slice(&1u16.to_le_bytes());
+            bytes[14..16].copy_from_slice(&2u16.to_le_bytes());
+            bytes[16] = 24;
+            bytes[17] = descriptor;
+            // BGR byte order
+            bytes.extend_from_slice(&[row0[2], row0[1], row0[0]]);
+            bytes.extend_from_slice(&[row1[2], row1[1], row1[0]]);
+            bytes
+        };
+        // descriptor 0: row0 is bottom (blue), row1 is top (red)
+        let bottom = decode_tga_rgba(&make(0, [0, 0, 255], [255, 0, 0])).expect("bottom-origin");
+        assert_eq!(&bottom.2[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&bottom.2[4..8], &[255, 0, 0, 255]);
+        // descriptor 0x20: row0 is top (red), row1 is bottom (blue); normalized output still bottom first
+        let top = decode_tga_rgba(&make(0x20, [255, 0, 0], [0, 0, 255])).expect("top-origin");
+        assert_eq!(&top.2[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&top.2[4..8], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn goldsrc_sky_slots_map_to_expected_world_axes() {
+        assert_eq!(SKY_SLOT_FILES, ["ft", "bk", "up", "dn", "rt", "lf"]);
     }
 }

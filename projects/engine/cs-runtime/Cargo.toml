@@ -9,6 +9,7 @@ publish.workspace = true
 description = "CounterStrike product authority state driven by Sparkle fixed-step Runtime"
 
 [dependencies]
+cs-scene = { workspace = true }
 cs-types = { workspace = true }
 sparkle-types = { workspace = true }
 sparkle-ecs = { workspace = true }

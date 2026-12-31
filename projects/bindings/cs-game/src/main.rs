@@ -20,6 +20,7 @@ use cs_types::AssetError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
     Doctor,
+    Identity,
     Inspect,
     Validate,
     Report,
@@ -92,6 +93,10 @@ fn run(options: Options) -> Result<(), Failure> {
             Ok(())
         }
         Command::Doctor => command_doctor(&options),
+        Command::Identity => {
+            println!("{}", build_identity_json());
+            Ok(())
+        }
         Command::Inspect => command_inspect(&options),
         Command::Validate => command_validate(&options),
         Command::Report => command_report(&options),
@@ -237,22 +242,24 @@ fn command_capture(options: &Options) -> Result<(), Failure> {
         runtime
             .run_fixed_steps(options.steps)
             .map_err(|e| Failure::Asset(e.to_string()))?;
-        let state = runtime
-            .state()
-            .ok_or_else(|| Failure::Asset("capture runtime missing state".to_string()))?
-            .clone();
-        let scene3d = present::scene_to_scene3d_view(
-            &scene,
-            state.eye(),
-            state.yaw_rad,
-            state.pitch_rad,
-            present::DEFAULT_CAPTURE_WIDTH,
-            present::DEFAULT_CAPTURE_HEIGHT,
-        )
-        .map_err(Failure::Asset)?;
-        let camera_step = runtime.steps_committed();
+        let snapshot = runtime
+            .presentation_snapshot(&scene)
+            .ok_or_else(|| Failure::Asset("capture runtime missing committed presentation".to_string()))?;
+        let snapshot_digest = snapshot.digest();
+        let scene3d = present::scene_from_snapshot(&scene, &snapshot).map_err(Failure::Asset)?;
+        let camera_step = snapshot.committed_step;
         let captured = present::render_scene(&scene3d).map_err(Failure::Asset)?;
         let frame_step = runtime.steps_committed();
+        if runtime
+            .presentation_snapshot(&scene)
+            .map(|current| current.digest())
+            .as_deref()
+            != Some(snapshot_digest.as_str())
+        {
+            return Err(Failure::Asset(
+                "capture 期间已提交呈现快照发生变化，拒绝把报告归因到旧快照".to_string(),
+            ));
+        }
         let out = options
             .out
             .clone()
@@ -260,15 +267,17 @@ fn command_capture(options: &Options) -> Result<(), Failure> {
         let capture_json = present::write_capture(&out, &captured).map_err(Failure::Asset)?;
         let manifest_path = out.with_extension("capture.json");
         let manifest = format!(
-            "{{\"command\":\"capture\",\"exit_code\":0,\"passed\":true,\"build\":{},\"map\":\"{}\",\"session\":{},\"step\":{},\"camera_step\":{},\"frame_step\":{},\"light_step\":{},\"digest\":\"{}\",\"scene\":{},\"capture\":{}}}",
+            "{{\"command\":\"capture\",\"exit_code\":0,\"passed\":true,\"build\":{},\"map\":\"{}\",\"session\":{},\"step\":{},\"camera_step\":{},\"frame_step\":{},\"light_step\":{},\"digest\":\"{}\",\"presentation_digest\":\"{}\",\"presentation\":{},\"scene\":{},\"capture\":{}}}",
             build_identity_json(),
             json_escape(&scene.name),
             descriptor_json(&descriptor),
-            runtime.steps_committed(),
+            snapshot.committed_step,
             camera_step,
             frame_step,
-            state.light_step(),
+            snapshot.light_step,
             json_escape(&runtime.digest()),
+            snapshot_digest,
+            snapshot.json(),
             scene.report_json(),
             capture_json
         );
@@ -366,7 +375,7 @@ fn parse_args() -> Result<Options, String> {
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
-            "doctor" | "inspect" | "validate" | "report" | "capture" | "launch" | "help"
+            "doctor" | "identity" | "inspect" | "validate" | "report" | "capture" | "launch" | "help"
                 if options.command == Command::Launch =>
             {
                 options.command = parse_command(arg)?;
@@ -450,6 +459,7 @@ fn parse_args() -> Result<Options, String> {
 fn parse_command(value: &str) -> Result<Command, String> {
     match value {
         "doctor" => Ok(Command::Doctor),
+        "identity" => Ok(Command::Identity),
         "inspect" => Ok(Command::Inspect),
         "validate" => Ok(Command::Validate),
         "report" => Ok(Command::Report),
@@ -465,6 +475,7 @@ fn print_help() {
         "counterstrike — GoldSrc / Counter-Strike 兼容运行时\n\n\
          用法:\n  \
          counterstrike doctor   [--path <Half-Life>] [--map <name>]\n  \
+         counterstrike identity\n  \
          counterstrike inspect  [--path <Half-Life>] [--map <name>] [--lenient]\n  \
          counterstrike validate [--path <Half-Life>] [--map <name>]\n  \
          counterstrike report   [--path <Half-Life>] [--map <name>] [--steps <n>] [--out <file>]\n  \

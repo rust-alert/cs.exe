@@ -17,4 +17,4 @@ cs-runtime = { workspace = true }
 cs-game = { workspace = true, optional = true }
 sparkle-harness = { workspace = true, default-features = false }
 sparkle-runtime = { workspace = true }
-data-binary-png = { workspace = true }
+sparkle-renderer = { workspace = true, features = ["png"] }

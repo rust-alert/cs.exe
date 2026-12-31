@@ -3,9 +3,23 @@
 //! 报告必须能绑定到具体构建，避免不同提交的历史截图被混用。
 
 /// 编译期产品提交（`CS_BUILD_SHA` 或 `git rev-parse HEAD`）。
-pub const PRODUCT_SHA: &str = env!("CS_BUILD_SHA");
+pub const PRODUCT_COMMIT: &str = env!("CS_PRODUCT_COMMIT");
+/// 兼容旧报告的字段名，值与 [`PRODUCT_COMMIT`] 相同。
+pub const PRODUCT_SHA: &str = PRODUCT_COMMIT;
+/// 编译时工作树是否存在已跟踪修改或未忽略的新文件（`"true"` / `"false"`）。
+pub const WORKTREE_DIRTY: &str = env!("CS_WORKTREE_DIRTY");
+/// 构建时实际读取的已跟踪源码树 SHA-256（包含未提交内容）。
+pub const SOURCE_TREE_SHA256: &str = env!("CS_SOURCE_TREE_SHA256");
+/// 构建时 `Cargo.lock` 内容 SHA-256。
+pub const CARGO_LOCK_SHA256: &str = env!("CS_CARGO_LOCK_SHA256");
 /// 编译期 Boost 固定修订（取自工作区 `Cargo.toml` 的 sparkle 依赖）。
 pub const BOOST_REV: &str = env!("CS_BOOST_REV");
+/// 编译期启用的产品特性。
+pub const FEATURES: &str = env!("CS_FEATURES");
+/// 编译目标三元组。
+pub const TARGET: &str = env!("CS_TARGET");
+/// 构建时使用的 rustc 版本。
+pub const RUSTC_VERSION: &str = env!("CS_RUSTC_VERSION");
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -99,9 +113,16 @@ pub fn build_identity_json() -> String {
         .unwrap_or_default();
     let binary = current_binary_sha256().unwrap_or_else(|| "unknown".to_string());
     format!(
-        "{{\"product_sha\":\"{}\",\"boost_rev\":\"{}\",\"binary_sha256\":\"{}\",\"binary\":\"{}\"}}",
-        super::json_escape(PRODUCT_SHA),
+        "{{\"product_sha\":\"{}\",\"product_commit\":\"{}\",\"worktree_dirty\":{},\"source_tree_sha256\":\"{}\",\"cargo_lock_sha256\":\"{}\",\"boost_rev\":\"{}\",\"features\":\"{}\",\"target\":\"{}\",\"rustc_version\":\"{}\",\"binary_sha256\":\"{}\",\"binary\":\"{}\"}}",
+        super::json_escape(PRODUCT_COMMIT),
+        super::json_escape(PRODUCT_COMMIT),
+        WORKTREE_DIRTY == "true",
+        super::json_escape(SOURCE_TREE_SHA256),
+        super::json_escape(CARGO_LOCK_SHA256),
         super::json_escape(BOOST_REV),
+        super::json_escape(FEATURES),
+        super::json_escape(TARGET),
+        super::json_escape(RUSTC_VERSION),
         binary,
         super::json_escape(&exe)
     )
@@ -127,8 +148,18 @@ mod tests {
     fn build_identity_reports_non_empty_sha_and_boost_rev() {
         let json = build_identity_json();
         assert!(json.contains("\"product_sha\":\""), "{json}");
+        assert!(json.contains("\"product_commit\":\""), "{json}");
+        assert!(json.contains("\"worktree_dirty\":"), "{json}");
+        assert!(json.contains("\"source_tree_sha256\":\""), "{json}");
+        assert!(json.contains("\"cargo_lock_sha256\":\""), "{json}");
         assert!(json.contains("\"boost_rev\":\""), "{json}");
-        assert_ne!(PRODUCT_SHA, "unknown");
-        assert!(BOOST_REV.len() == 40, "boost rev should be full sha: {BOOST_REV}");
+        assert!(json.contains("\"features\":\""), "{json}");
+        assert!(json.contains("\"target\":\""), "{json}");
+        assert!(json.contains("\"rustc_version\":\""), "{json}");
+        assert_ne!(PRODUCT_COMMIT, "unknown");
+        assert_eq!(SOURCE_TREE_SHA256.len(), 64, "source tree digest: {SOURCE_TREE_SHA256}");
+        assert_eq!(CARGO_LOCK_SHA256.len(), 64, "lock digest: {CARGO_LOCK_SHA256}");
+        assert_eq!(BOOST_REV.len(), 40, "boost rev should be full sha: {BOOST_REV}");
+        assert_ne!(RUSTC_VERSION, "unknown");
     }
 }

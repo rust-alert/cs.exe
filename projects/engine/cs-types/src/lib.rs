@@ -251,22 +251,37 @@ pub struct AssetReport {
     pub sky_name: Option<String>,
     /// 在 cstrike/valve `gfx/env` 中实际找到的天空方向贴图数量（0..=6）。
     pub sky_texture_directions_present: usize,
+    /// 天空资源缺失/不可解码计数；不参与源面五类分类求和。
+    pub missing_sky_resources: usize,
+    /// 六向天空图集是否已完整解码并装配。
+    pub sky_atlas_loaded: bool,
     pub issues: Vec<AssetIssue>,
 }
 
 impl AssetReport {
+    /// 五类互斥分类之和；溢出时返回 `None`，不得回绕成“已完整分类”。
+    pub fn classified_faces(&self) -> Option<usize> {
+        self.accepted_faces
+            .checked_add(self.excluded_faces)?
+            .checked_add(self.missing_resources)?
+            .checked_add(self.unsupported_features)?
+            .checked_add(self.invalid_references)
+    }
+
+    /// 分类计数是否严格等于源面总数。
+    pub fn classification_balanced(&self) -> bool {
+        self.classified_faces() == Some(self.source_faces)
+    }
+
     pub fn unclassified_faces(&self) -> usize {
-        self.source_faces.saturating_sub(
-            self.accepted_faces
-                + self.excluded_faces
-                + self.missing_resources
-                + self.unsupported_features
-                + self.invalid_references,
-        )
+        match self.classified_faces() {
+            Some(classified) if classified <= self.source_faces => self.source_faces - classified,
+            _ => 0,
+        }
     }
 
     pub fn is_complete(&self) -> bool {
-        self.unclassified_faces() == 0
+        self.classification_balanced()
     }
 
     pub fn is_strictly_valid(&self) -> bool {
@@ -276,5 +291,11 @@ impl AssetReport {
             && self.missing_resources == 0
             && self.unsupported_features == 0
             && self.invalid_references == 0
+            && self.missing_sky_resources == 0
+            && self
+                .sky_name
+                .as_ref()
+                .map(|name| !name.is_empty() && self.sky_texture_directions_present == 6 && self.sky_atlas_loaded)
+                .unwrap_or(true)
     }
 }

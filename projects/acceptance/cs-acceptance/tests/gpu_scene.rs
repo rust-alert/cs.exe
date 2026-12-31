@@ -439,7 +439,7 @@ fn write_case_evidence(
     fs::write(dir.join("state-trajectory.json"), trajectory).unwrap();
     fs::write(dir.join("expected.json"), expected).unwrap();
     fs::write(dir.join("diff-report.json"), diff).unwrap();
-    data_binary_png::write_png(
+    sparkle_renderer::scene3d::write_rgba_png(
         &dir.join("actual.png"),
         frame.width,
         frame.height,
@@ -451,14 +451,14 @@ fn write_case_evidence(
         let v = (id & 0xff) as u8;
         ids.extend_from_slice(&[v, v, v, 255]);
     }
-    data_binary_png::write_png(&dir.join("object-id.png"), frame.width, frame.height, &ids)
+    sparkle_renderer::scene3d::write_rgba_png(&dir.join("object-id.png"), frame.width, frame.height, &ids)
         .unwrap();
     let mut depth = Vec::with_capacity(frame.depth.len() * 4);
     for &d in &frame.depth {
         let v = ((1.0 - d.clamp(0.0, 1.0)) * 255.0).round() as u8;
         depth.extend_from_slice(&[v, v, v, 255]);
     }
-    data_binary_png::write_png(&dir.join("depth.png"), frame.width, frame.height, &depth).unwrap();
+    sparkle_renderer::scene3d::write_rgba_png(&dir.join("depth.png"), frame.width, frame.height, &depth).unwrap();
 }
 
 fn px_case<'a>(code: &str) -> Option<(Scene3d, &'a str)> {

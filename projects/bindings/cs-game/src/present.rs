@@ -15,46 +15,32 @@ use sparkle_renderer::scene3d::{
 pub const DEFAULT_CAPTURE_WIDTH: u32 = 1280;
 pub const DEFAULT_CAPTURE_HEIGHT: u32 = 720;
 
-/// 将产品场景适配为标准三维 Harness 场景。
-///
-/// 每个网格对象保留逐顶点 Lightmap 采样颜色，材质基础色恢复纯白，
-/// 纹理保持原始逐面 UV；遮罩纹理启用 0.5 alpha cutoff，普通纹理不透明。
-pub fn scene_to_scene3d(scene: &Scene, width: u32, height: u32) -> Result<Scene3d, String> {
-    scene_to_scene3d_view(
-        scene,
-        scene.spawn_eye,
-        scene.spawn_yaw_rad,
-        0.0,
-        width,
-        height,
-    )
-}
-
-/// 使用指定相机快照适配场景，供桌面宿主在固定步推进后重绘。
-pub fn scene_to_scene3d_view(
-    scene: &Scene,
-    eye: Vec3,
-    yaw_rad: f32,
-    pitch_rad: f32,
-    width: u32,
-    height: u32,
-) -> Result<Scene3d, String> {
-    scene_to_scene3d_view_at(scene, eye, yaw_rad, pitch_rad, width, height, 0.0)
-}
-
-/// 按给定世界时间合成多 style Lightmap 后适配场景。
-pub fn scene_to_scene3d_view_at(
-    scene: &Scene,
-    eye: Vec3,
-    yaw_rad: f32,
-    pitch_rad: f32,
-    width: u32,
-    height: u32,
-    light_time_seconds: f32,
-) -> Result<Scene3d, String> {
+/// 唯一正式呈现入口：从已提交的 `PresentationSnapshot` 求值 Sparkle 三维场景。
+/// 桌面、capture 与 G2 都消费同一快照；光照只传整数 `light_step`。
+pub fn scene_from_snapshot(scene: &Scene, snapshot: &cs_runtime::PresentationSnapshot) -> Result<Scene3d, String> {
     if scene.objects.is_empty() {
         return Err("scene has no renderable objects".to_string());
     }
+    if snapshot.object_states.len() != scene.objects.len()
+        || snapshot.material_revisions.len() != scene.objects.len()
+    {
+        return Err(format!(
+            "presentation snapshot object counts mismatch: states={} materials={} scene={}",
+            snapshot.object_states.len(),
+            snapshot.material_revisions.len(),
+            scene.objects.len()
+        ));
+    }
+    let states = snapshot
+        .object_states
+        .iter()
+        .map(|state| (state.id, state))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let materials_by_id = snapshot
+        .material_revisions
+        .iter()
+        .map(|material| (material.object_id, material))
+        .collect::<std::collections::BTreeMap<_, _>>();
     let mut geometries = Vec::with_capacity(scene.objects.len());
     let mut materials = Vec::with_capacity(scene.objects.len());
     let mut instances = Vec::with_capacity(scene.objects.len());
@@ -64,14 +50,35 @@ pub fn scene_to_scene3d_view_at(
         .enumerate()
         .map(|(i, t)| (t.asset_id, i))
         .collect::<std::collections::BTreeMap<_, _>>();
-
-    for (index, object) in scene.objects.iter().enumerate() {
-        // 天空面是环境背景而非实体内壁：由统一的六方向天空 pass 绘制，
-        // 不把 sky 纹理面当作不透明几何覆盖在环境之前。
-        if object.material == MaterialKind::Sky {
+    let width = snapshot.viewport.width;
+    let height = snapshot.viewport.height;
+    if width == 0 || height == 0 {
+        return Err("presentation snapshot viewport must be non-zero".to_string());
+    }
+    for object in &scene.objects {
+        let state = states
+            .get(&object.id)
+            .ok_or_else(|| format!("snapshot missing object state {:016x}", object.id.0))?;
+        let material_state = materials_by_id
+            .get(&object.id)
+            .ok_or_else(|| format!("snapshot missing material revision {:016x}", object.id.0))?;
+        if state.render_object_id != object.render_id
+            || material_state.render_object_id != object.render_id
+            || material_state.material != object.material
+            || material_state.opacity.to_bits() != object.opacity.to_bits()
+            || material_state.revision != object.revision
+            || material_state.texture_asset != object.texture_asset.map(|asset| asset.0)
+        {
+            return Err(format!(
+                "snapshot object/material state does not match scene object {:016x}",
+                object.id.0
+            ));
+        }
+        // 天空面是环境背景而非实体内壁：由统一的六方向天空 pass 绘制。
+        if !state.visible || object.material == MaterialKind::Sky {
             continue;
         }
-        let id = index as u64 + 1;
+        let id = state.render_object_id as u64;
         let positions: Vec<[f32; 3]> = object.vertices.iter().map(|v| v.position).collect();
         let uvs: Vec<[f32; 2]> = object.vertices.iter().map(|v| v.uv).collect();
         let colors: Vec<[f32; 4]> = if object.lightmap.is_some() {
@@ -81,7 +88,7 @@ pub fn scene_to_scene3d_view_at(
         };
         let lightmap_uvs: Vec<[f32; 2]> = object.vertices.iter().map(|v| v.lightmap_uv).collect();
         if positions.is_empty() || positions.len() % 3 != 0 {
-            return Err(format!("object {index} is not a triangle list"));
+            return Err(format!("object {:016x} is not a triangle list", object.id.0));
         }
         let indices: Vec<u32> = (0..positions.len() as u32).collect();
         geometries.push(Scene3dGeometry {
@@ -92,16 +99,16 @@ pub fn scene_to_scene3d_view_at(
             lightmap_uvs,
             indices,
         });
-
-        let (blend, rgba, texture, lightmap, alpha_cutoff) = match object.material {
+        let opacity = material_state.opacity.clamp(0.0, 1.0);
+        let (blend, rgba, texture, lightmap, alpha_cutoff) = match material_state.material {
             MaterialKind::Sky => (Scene3dBlend::Alpha, [0.18, 0.34, 0.56, 1.0], None, None, None),
             MaterialKind::Alpha => {
                 let ((width, height, rgba), _) = texture_for(scene, &texture_index, object)?;
                 (
                     Scene3dBlend::Alpha,
-                    [1.0, 1.0, 1.0, object.opacity.clamp(0.0, 1.0)],
+                    [1.0, 1.0, 1.0, opacity],
                     Some(Scene3dTexture { width, height, rgba }),
-                    lightmap_texture(object, light_time_seconds),
+                    lightmap_texture_at_step(object, snapshot.light_step),
                     None,
                 )
             }
@@ -109,9 +116,9 @@ pub fn scene_to_scene3d_view_at(
                 let ((width, height, rgba), _) = texture_for(scene, &texture_index, object)?;
                 (
                     Scene3dBlend::Additive,
-                    [1.0, 1.0, 1.0, object.opacity.clamp(0.0, 1.0)],
+                    [1.0, 1.0, 1.0, opacity],
                     Some(Scene3dTexture { width, height, rgba }),
-                    lightmap_texture(object, light_time_seconds),
+                    lightmap_texture_at_step(object, snapshot.light_step),
                     None,
                 )
             }
@@ -121,8 +128,8 @@ pub fn scene_to_scene3d_view_at(
                     Scene3dBlend::Alpha,
                     [1.0, 1.0, 1.0, 1.0],
                     Some(Scene3dTexture { width, height, rgba }),
-                    lightmap_texture(object, light_time_seconds),
-                    if object.material == MaterialKind::Masked || kind == TextureKind::Masked {
+                    lightmap_texture_at_step(object, snapshot.light_step),
+                    if material_state.material == MaterialKind::Masked || kind == TextureKind::Masked {
                         Some(0.5)
                     } else {
                         None
@@ -139,11 +146,11 @@ pub fn scene_to_scene3d_view_at(
             blend,
         });
         instances.push(Scene3dInstance {
-            object_id: (index + 1) as u32,
+            object_id: state.render_object_id,
             geometry: id,
             material: id,
-            transform: transform_matrix(object.transform),
-            visible: true,
+            transform: transform_matrix(state.transform),
+            visible: state.visible,
         });
     }
 
@@ -152,7 +159,11 @@ pub fn scene_to_scene3d_view_at(
         height,
         clear_color: [0.015, 0.02, 0.03, 1.0],
         view_projection: view_projection_pitched(
-            eye, yaw_rad, pitch_rad, width, height,
+            snapshot.camera.eye,
+            snapshot.camera.yaw_rad,
+            snapshot.camera.pitch_rad,
+            width,
+            height,
         ),
     };
     Scene3d::new(view, geometries, materials, instances)
@@ -184,21 +195,23 @@ pub fn scene_to_scene3d_view_at(
         .map_err(|e| e.to_string())
 }
 
-/// 仅更新已驻留场景的视图投影，不重建几何、材质或复制纹理。
-pub fn update_view(scene3d: &mut Scene3d, eye: Vec3, yaw_rad: f32, pitch_rad: f32) {
+/// 仅更新已驻留场景的视图投影，相机与视口必须来自同一呈现快照。
+pub fn update_view_from_snapshot(scene3d: &mut Scene3d, snapshot: &cs_runtime::PresentationSnapshot) {
+    scene3d.view.width = snapshot.viewport.width;
+    scene3d.view.height = snapshot.viewport.height;
     scene3d.view.view_projection = view_projection_pitched(
-        eye,
-        yaw_rad,
-        pitch_rad,
-        scene3d.view.width,
-        scene3d.view.height,
+        snapshot.camera.eye,
+        snapshot.camera.yaw_rad,
+        snapshot.camera.pitch_rad,
+        snapshot.viewport.width,
+        snapshot.viewport.height,
     );
 }
 
-/// 只更新带动态 style 的 Lightmap 纹理内容；静态对象和几何保持原位。
-pub fn update_lightmaps(scene3d: &mut Scene3d, scene: &Scene, light_time_seconds: f32) -> usize {
+/// 只更新带动态 style 的 Lightmap 纹理内容；按整数照明步采样，静态对象和几何保持原位。
+pub fn update_lightmaps_at_step(scene3d: &mut Scene3d, scene: &Scene, light_step: u64) -> usize {
     let mut changed = 0usize;
-    for (index, object) in scene.objects.iter().enumerate() {
+    for object in &scene.objects {
         let Some(animation) = object
             .lightmap_animation
             .as_ref()
@@ -206,11 +219,13 @@ pub fn update_lightmaps(scene3d: &mut Scene3d, scene: &Scene, light_time_seconds
         else {
             continue;
         };
-        let rgba = animation.blend_rgba(light_time_seconds);
-        // 呈现层跳过天空面后 materials 与 scene.objects 不再同下标：必须按对象身份（instance.object_id）
-        // 找到对应实例，再按 instance.material 定位已驻留材质，不能把 scene.objects 下标直接当材质下标。
-        let object_id = (index + 1) as u32;
-        let Some(instance) = scene3d.instances.iter().find(|i| i.object_id == object_id) else {
+        let rgba = animation.blend_rgba_at_step(light_step);
+        // 按对象渲染编号查找实例，再按 instance.material 定位已驻留材质。
+        let Some(instance) = scene3d
+            .instances
+            .iter()
+            .find(|instance| instance.object_id == object.render_id)
+        else {
             continue;
         };
         let material_id = instance.material;
@@ -232,7 +247,6 @@ pub fn update_lightmaps(scene3d: &mut Scene3d, scene: &Scene, light_time_seconds
     }
     changed
 }
-
 /// 场景是否包含会随时间闪烁/脉冲的 GoldSrc Lightmap style。
 pub fn scene_has_animated_lightmaps(scene: &Scene) -> bool {
     scene.objects.iter().any(|object| {
@@ -243,13 +257,13 @@ pub fn scene_has_animated_lightmaps(scene: &Scene) -> bool {
     })
 }
 
-fn lightmap_texture(object: &cs_scene::SceneObject, light_time_seconds: f32) -> Option<Scene3dTexture> {
+fn lightmap_texture_at_step(object: &cs_scene::SceneObject, light_step: u64) -> Option<Scene3dTexture> {
     if let Some(animation) = object.lightmap_animation.as_ref() {
         if animation.has_animated_styles() {
             return Some(Scene3dTexture {
                 width: animation.width,
                 height: animation.height,
-                rgba: animation.blend_rgba(light_time_seconds),
+                rgba: animation.blend_rgba_at_step(light_step),
             });
         }
     }
@@ -259,7 +273,6 @@ fn lightmap_texture(object: &cs_scene::SceneObject, light_time_seconds: f32) -> 
         rgba: lightmap.rgba.to_vec(),
     })
 }
-
 fn texture_for(
     scene: &Scene,
     index: &std::collections::BTreeMap<cs_scene::AssetId, usize>,

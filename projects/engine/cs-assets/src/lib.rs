@@ -9,7 +9,7 @@ pub mod wad;
 
 pub use bsp::{
     LoadOptions, LoadedMap, MapLightmap, MapLightmapAnimation, MapLightmapLayer, MapMesh,
-    MapTexture, light_style_intensity, load_bsp,
+    MapTexture, light_style_intensity, light_style_intensity_at_step, load_bsp,
 };
 pub use cs_types::{Aabb, AssetError, AssetIssue, AssetReport, MaterialKind, MeshVertex, TextureKind, Vec3};
 pub use install::{InstallLayout, discover_install, discover_map, resolve_install};

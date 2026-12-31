@@ -123,6 +123,184 @@ impl SessionDescriptor {
     }
 }
 
+/// 相机呈现快照。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CameraSnapshot {
+    pub eye: Vec3,
+    pub yaw_rad: f32,
+    pub pitch_rad: f32,
+}
+
+/// 呈现视口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 实例状态：可见性与变换属于对象实例，不属于模型资源定义。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectPresentationState {
+    pub id: cs_scene::SceneObjectId,
+    pub render_object_id: u32,
+    pub visible: bool,
+    pub transform: cs_scene::Transform,
+}
+
+/// 材质使用修订。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialPresentationRevision {
+    pub object_id: cs_scene::SceneObjectId,
+    pub render_object_id: u32,
+    pub material: cs_types::MaterialKind,
+    pub opacity: f32,
+    pub revision: u64,
+    pub texture_asset: Option<u64>,
+}
+
+/// 唯一呈现求值快照：一次读取当前已提交权威状态，桌面、capture、G2 与诊断读回都消费它。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PresentationSnapshot {
+    pub content_identity: String,
+    pub scene_identity: String,
+    pub committed_step: u64,
+    pub light_step: u64,
+    pub camera: CameraSnapshot,
+    pub viewport: Viewport,
+    pub object_states: Vec<ObjectPresentationState>,
+    pub material_revisions: Vec<MaterialPresentationRevision>,
+    pub scene_revision: u64,
+}
+
+impl PresentationSnapshot {
+    pub fn with_viewport(mut self, width: u32, height: u32) -> Self {
+        if width > 0 && height > 0 {
+            self.viewport = Viewport { width, height };
+        }
+        self
+    }
+
+    /// 快照身份摘要；包含步数、整数照明步、相机、视口、对象状态、材质修订与场景修订。
+    pub fn digest(&self) -> String {
+        let mut hash = 0xcbf29ce484222325u64;
+        let mut feed = |bytes: &[u8]| {
+            for byte in bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        };
+        feed(self.content_identity.as_bytes());
+        feed(&[0]);
+        feed(self.scene_identity.as_bytes());
+        feed(&self.committed_step.to_le_bytes());
+        feed(&self.light_step.to_le_bytes());
+        for value in [self.camera.eye.x, self.camera.eye.y, self.camera.eye.z, self.camera.yaw_rad, self.camera.pitch_rad] {
+            feed(&value.to_bits().to_le_bytes());
+        }
+        feed(&self.viewport.width.to_le_bytes());
+        feed(&self.viewport.height.to_le_bytes());
+        feed(&self.scene_revision.to_le_bytes());
+        for state in &self.object_states {
+            feed(&state.id.0.to_le_bytes());
+            feed(&state.render_object_id.to_le_bytes());
+            feed(&[state.visible as u8]);
+            feed(&state.transform.translation[0].to_bits().to_le_bytes());
+            feed(&state.transform.translation[1].to_bits().to_le_bytes());
+            feed(&state.transform.translation[2].to_bits().to_le_bytes());
+            feed(&state.transform.rotation_y_rad.to_bits().to_le_bytes());
+            for scale in state.transform.scale {
+                feed(&scale.to_bits().to_le_bytes());
+            }
+        }
+        for material in &self.material_revisions {
+            feed(&material.object_id.0.to_le_bytes());
+            feed(&material.render_object_id.to_le_bytes());
+            feed(material.material.as_str().as_bytes());
+            feed(&material.opacity.to_bits().to_le_bytes());
+            feed(&material.revision.to_le_bytes());
+            feed(&material.texture_asset.unwrap_or(u64::MAX).to_le_bytes());
+        }
+        format!("{hash:016x}")
+    }
+
+    /// 呈现快照报告对象；步数、照明步与相机均来自实际消费快照。
+    pub fn json(&self) -> String {
+        let states = self
+            .object_states
+            .iter()
+            .map(|state| {
+                format!(
+                    "{{\"id\":\"{:016x}\",\"render_object_id\":{},\"visible\":{},\"transform\":{{\"translation\":[{:.6},{:.6},{:.6}],\"rotation_y_rad\":{:.6},\"scale\":[{:.6},{:.6},{:.6}]}}}}",
+                    state.id.0,
+                    state.render_object_id,
+                    state.visible,
+                    state.transform.translation[0],
+                    state.transform.translation[1],
+                    state.transform.translation[2],
+                    state.transform.rotation_y_rad,
+                    state.transform.scale[0],
+                    state.transform.scale[1],
+                    state.transform.scale[2]
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let materials = self
+            .material_revisions
+            .iter()
+            .map(|material| {
+                format!(
+                    "{{\"object_id\":\"{:016x}\",\"render_object_id\":{},\"material\":\"{}\",\"opacity\":{:.6},\"revision\":{},\"texture_asset\":{}}}",
+                    material.object_id.0,
+                    material.render_object_id,
+                    material.material.as_str(),
+                    material.opacity,
+                    material.revision,
+                    material
+                        .texture_asset
+                        .map(|value| format!("\"{value:016x}\""))
+                        .unwrap_or_else(|| "null".to_string())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"digest\":\"{}\",\"content_identity\":\"{}\",\"scene_identity\":\"{}\",\"committed_step\":{},\"light_step\":{},\"camera\":{{\"eye\":[{:.6},{:.6},{:.6}],\"yaw\":{:.6},\"pitch\":{:.6}}},\"viewport\":{{\"width\":{},\"height\":{}}},\"scene_revision\":\"{:016x}\",\"object_states\":[{}],\"material_revisions\":[{}]}}",
+            self.digest(),
+            json_escape(&self.content_identity),
+            json_escape(&self.scene_identity),
+            self.committed_step,
+            self.light_step,
+            self.camera.eye.x,
+            self.camera.eye.y,
+            self.camera.eye.z,
+            self.camera.yaw_rad,
+            self.camera.pitch_rad,
+            self.viewport.width,
+            self.viewport.height,
+            self.scene_revision,
+            states,
+            materials
+        )
+    }
+}
+
+fn json_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// 权威照明时刻：由逻辑步推导，6 步 = 0.1 秒，不读取墙钟。
 pub const LIGHT_STEPS_PER_TICK: u64 = 6;
 
@@ -447,6 +625,52 @@ impl CsRuntime {
             self.run_frame(dt)?;
         }
         Ok(())
+    }
+
+    /// 从当前已提交权威状态一次性生成呈现快照；不读取墙钟或 GPU 状态。
+    pub fn presentation_snapshot(&self, scene: &cs_scene::Scene) -> Option<PresentationSnapshot> {
+        let state = self.state()?;
+        let committed_step = self.runtime.counters().steps_committed;
+        let object_states = scene
+            .objects
+            .iter()
+            .map(|object| ObjectPresentationState {
+                id: object.id,
+                render_object_id: object.render_id,
+                visible: object.visible,
+                transform: object.transform,
+            })
+            .collect();
+        let material_revisions = scene
+            .objects
+            .iter()
+            .map(|object| MaterialPresentationRevision {
+                object_id: object.id,
+                render_object_id: object.render_id,
+                material: object.material,
+                opacity: object.opacity,
+                revision: object.revision,
+                texture_asset: object.texture_asset.map(|asset| asset.0),
+            })
+            .collect();
+        Some(PresentationSnapshot {
+            content_identity: self.descriptor.content_identity.clone(),
+            scene_identity: self.descriptor.scene_identity.clone(),
+            committed_step,
+            light_step: light_step_for_logical_step(committed_step),
+            camera: CameraSnapshot {
+                eye: Vec3::from_array(state.eye),
+                yaw_rad: state.yaw_rad,
+                pitch_rad: state.pitch_rad,
+            },
+            viewport: Viewport {
+                width: self.descriptor.viewport_width,
+                height: self.descriptor.viewport_height,
+            },
+            object_states,
+            material_revisions,
+            scene_revision: scene.content_revision(),
+        })
     }
 
     /// 将相机快照写成稳定的一行报告。
